@@ -301,8 +301,25 @@ function cacheRawMessage(msg) {
   }
 }
 
+function unwrapMessageContent(message = {}) {
+  let content = message || {};
+  // WhatsApp may wrap the actual content in ephemeral/view-once containers.
+  for (let depth = 0; depth < 6; depth++) {
+    const wrapped =
+      content.ephemeralMessage?.message ||
+      content.viewOnceMessage?.message ||
+      content.viewOnceMessageV2?.message ||
+      content.viewOnceMessageV2Extension?.message ||
+      content.documentWithCaptionMessage?.message ||
+      content.editedMessage?.message;
+    if (!wrapped || wrapped === content) break;
+    content = wrapped;
+  }
+  return content;
+}
+
 function getMessageBody(message = {}) {
-  const content = message.message || {};
+  const content = unwrapMessageContent(message.message);
   return (
     content.conversation ||
     content.extendedTextMessage?.text ||
@@ -318,7 +335,7 @@ function getMessageBody(message = {}) {
 }
 
 function getMessageType(message = {}) {
-  const content = message.message || {};
+  const content = unwrapMessageContent(message.message);
   return Object.keys(content).find(key => key !== "messageContextInfo") || "unknown";
 }
 
@@ -759,21 +776,38 @@ async function startBot() {
         await sock.readMessages([msg.key]);
       }
 
-      const text = 
-        msg.message.conversation || 
-        msg.message.extendedTextMessage?.text || 
-        msg.message.imageMessage?.caption || 
-        "";
-      console.log(`[WhatsApp] Processing message: fromMe=${Boolean(isFromMe)} jid=${jid} bodyType=${Object.keys(msg.message || {})[0] || "unknown"}`);
+      const messageContent = unwrapMessageContent(msg.message);
+      const text = getMessageBody(msg);
+      const bodyType = getMessageType(msg);
+      console.log(`[WhatsApp] Processing message: fromMe=${Boolean(isFromMe)} bodyType=${bodyType} textPresent=${Boolean(text)} textLength=${text.length}`);
+
+      // Local public commands must bypass Away Mode and group auto-sleep.
+      // They are handled here before any conversation-state filters or AI calls.
+      if (!isFromMe && text && /^\.(?:menu|help|unmute)$/i.test(text.trim())) {
+        const localCommand = text.trim().toLowerCase();
+        console.log(`[Commands] Public local command received: ${localCommand}`);
+        try {
+          const handled = await handlePublicCommands(sock, msg, localCommand, jid, false);
+          console.log(`[Commands] Public local command completed: ${localCommand} handled=${handled}`);
+        } catch (error) {
+          console.error(`[Commands] Public local command failed: ${localCommand}`, error);
+        }
+        continue;
+      }
+
       if (!isFromMe && text && /^\.prompt(?:\s|$)/i.test(text.trim())) {
-        await handlePromptCommand(sock, msg, text, jid);
+        try {
+          await handlePromptCommand(sock, msg, text, jid);
+        } catch (error) {
+          console.error("[Commands] Public .prompt failed:", error);
+        }
         continue;
       }
 
 
       // 2. OWNER ACTIONS & NATURAL LANGUAGE COMMAND PROCESSING
       if (isFromMe) {
-        const hasImage = msg.message?.imageMessage;
+        const hasImage = messageContent?.imageMessage;
 
         // Handle owner dot-commands locally; never send them to the AI parser.
         // Exact .menu/.help gets a fast path independent of OpenRouter.
@@ -895,7 +929,7 @@ async function startBot() {
       if (state.mutedChats.has(jid)) continue;
 
       // Handle Incoming Customer Images with OpenRouter Vision
-      const hasImage = msg.message?.imageMessage;
+      const hasImage = messageContent?.imageMessage;
       if (hasImage && state.isAway) {
         await handleOpenRouterVisionResponse(sock, msg, hasImage, text || "Describe this image", jid);
         continue;
