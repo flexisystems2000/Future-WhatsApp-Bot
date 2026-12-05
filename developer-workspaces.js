@@ -226,7 +226,7 @@ export async function handleDeveloperCommand({ pool, sock, msg, text, jid, owner
         "",
         "Anyone with this link can open the preview. Keep private data and secrets out of the app.",
         "The preview is available while this sandbox session and server are running."
-      ].join("\\n"));
+      ].join("\n"));
       return true;
     }
 
