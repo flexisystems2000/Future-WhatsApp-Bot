@@ -138,11 +138,9 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
       const url = "https://github.com/login/oauth/authorize?" + params.toString();
       const reply = [
         "🐙 *CONNECT YOUR GITHUB ACCOUNT*",
-        "",
         "Tap the button below to securely connect your GitHub account.",
-        "",
         "This one-time button expires in 10 minutes."
-      ].join("\\n");
+      ].join("\n");
 
       try {
         // Keep the OAuth URL inside the native button; never print it as message text.
