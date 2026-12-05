@@ -127,6 +127,7 @@ export async function handleDeveloperCommand({ pool, sock, msg, text, jid, owner
       ".dev start — Create your private Linux microVM workspace",
       ".dev status — Check your workspace",
       ".dev run <command> — Run a command inside your workspace",
+      ".dev preview — Start your app and return a public preview URL (port 3000)",
       ".dev stop — Stop the VM and preserve its files",
       "",
       "Examples:",
@@ -163,6 +164,69 @@ export async function handleDeveloperCommand({ pool, sock, msg, text, jid, owner
         "",
         "Your files are stored in the persistent sandbox snapshot."
       ].join("\n"));
+      return true;
+    }
+
+    if (action === "preview") {
+      const record = await getWorkspaceRecord(pool, ownerUserId);
+      if (!record) {
+        await sendReply(sock, jid, msg, "Start your private workspace first with .dev start.");
+        return true;
+      }
+
+      await sock.sendMessage(jid, { react: { text: "🌐", key: msg.key } }).catch(() => {});
+      const sandbox = await getSandboxByName(record.sandbox_name, getVercelConfig());
+
+      // Register port 3000 on an existing persistent sandbox, then ensure the app is running.
+      await sandbox.update({ ports: [3000] });
+      const probeCode = "fetch('http://127.0.0.1:3000').then(r=>{console.log('HTTP '+r.status);process.exit(r.ok?0:1)}).catch(()=>process.exit(1))";
+      let probe = await sandbox.runCommand({
+        cmd: "node",
+        args: ["-e", probeCode],
+        cwd: WORKDIR,
+        timeoutMs: 10_000
+      });
+
+      if (probe.exitCode !== 0) {
+        // Detached processes remain alive after this WhatsApp command returns.
+        await sandbox.runCommand({
+          cmd: "node",
+          args: ["server.js"],
+          cwd: WORKDIR,
+          detached: true
+        });
+
+        let ready = false;
+        for (let attempt = 0; attempt < 20; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          probe = await sandbox.runCommand({
+            cmd: "node",
+            args: ["-e", probeCode],
+            cwd: WORKDIR,
+            timeoutMs: 10_000
+          });
+          if (probe.exitCode === 0) {
+            ready = true;
+            break;
+          }
+        }
+        if (!ready) {
+          throw new Error("No app responded on port 3000. Make sure server.js exists and listens on 0.0.0.0:3000, then try .dev preview again.");
+        }
+      }
+
+      const previewUrl = sandbox.domain(3000);
+      await pool.query(
+        "UPDATE developer_workspaces SET status = 'active', updated_at = NOW(), last_used_at = NOW() WHERE owner_user_id = $1",
+        [ownerUserId]
+      );
+      await sendReply(sock, jid, msg, [
+        "🌐 YOUR PUBLIC PREVIEW IS READY",
+        previewUrl,
+        "",
+        "Anyone with this link can open the preview. Keep private data and secrets out of the app.",
+        "The preview is available while this sandbox session and server are running."
+      ].join("\\n"));
       return true;
     }
 
