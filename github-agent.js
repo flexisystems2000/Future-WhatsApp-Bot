@@ -3,8 +3,8 @@ import path from "node:path";
 import { getGitHubAccessToken } from "./github-integration.js";
 import { getDeveloperSandbox } from "./developer-workspaces.js";
 
-const MAX_TOOL_ROUNDS = 6;
-const MAX_TOOL_OUTPUT = 4200;
+const MAX_TOOL_ROUNDS = 5;
+const MAX_TOOL_OUTPUT = 2200;
 const MODEL = process.env.GITHUB_AGENT_MODEL || "google/gemini-2.5-flash";
 
 function clip(value, max = MAX_TOOL_OUTPUT) {
@@ -90,10 +90,10 @@ async function executeTool(name, args, context) {
 
   if (name === "inspect_repository") {
     const repo = safeRepo(args.repository);
-    const [meta, tree] = await Promise.all([
-      githubRequest(token, "/repos/" + repo),
-      githubRequest(token, "/repos/" + repo + "/git/trees/" + encodeURIComponent(args.ref || "HEAD") + "?recursive=1")
-    ]);
+    const meta = await githubRequest(token, "/repos/" + repo);
+    const ref = args.ref || meta.default_branch;
+    const branch = await githubRequest(token, "/repos/" + repo + "/branches/" + encodeURIComponent(ref));
+    const tree = await githubRequest(token, "/repos/" + repo + "/git/trees/" + branch.commit.sha + "?recursive=1");
     return {
       full_name:meta.full_name,
       description:meta.description,
@@ -113,7 +113,7 @@ async function executeTool(name, args, context) {
     const data = await githubRequest(token, "/repos/" + repo + "/contents/" + filePath.split("/").map(encodeURIComponent).join("/") + ref);
     if (Array.isArray(data) || !data.content || data.encoding !== "base64") throw new Error("That path is not a readable text file.");
     const content = Buffer.from(data.content, "base64").toString("utf8");
-    return { path:filePath, sha:data.sha, content:clip(content, 9000) };
+    return { path:filePath, sha:data.sha, content:clip(content, 6000) };
   }
 
   if (name === "search_repository") {
@@ -166,6 +166,7 @@ async function executeTool(name, args, context) {
     };
     const selected = commands[check];
     if (!selected) throw new Error("Allowed checks: npm test, npm build, npm lint, node syntax check, python tests.");
+    if (check === "node syntax check" && !args.path) throw new Error("Provide the JavaScript file path to check.");
     const result = await sandbox.runCommand({cmd:selected[0],args:selected[1],cwd:repoPath,timeoutMs:120000});
     return { check, exitCode:result.exitCode, stdout:clip(await result.stdout()), stderr:clip(await result.stderr()) };
   }
@@ -247,7 +248,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "Use the available tools for factual repository operations; never pretend a tool ran.",
         "The connected user's GitHub account is private. Never reveal credentials or another user's data.",
         "Inspect only the files needed for the request. Prefer search_repository and read_repository_file over loading whole repositories.",
-        "For coding work, prepare the private sandbox, inspect relevant files, make focused edits with write_workspace_file, then run the closest available project check.",
+        "For coding work, prepare the private sandbox, inspect relevant files, make focused edits with write_workspace_file only when the user explicitly asks to change code, then run the closest available project check.",
         "Sandbox edits are not published. Never claim a change is on GitHub unless a publish operation actually succeeded.",
         "Do not delete repositories, change permissions, expose secrets, or run arbitrary shell commands.",
         "Ask before creating a pull request unless the user explicitly requested one.",
@@ -271,7 +272,10 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         catch { args = {}; }
         let result;
         try {
-          result = await executeTool(call.function.name,args,{pool,ownerUserId});
+          if (call.function.name === "create_pull_request" && !/\\b(create|open|submit)\\s+(?:a\\s+)?pull request\\b/i.test(userRequest)) {
+          throw new Error("The user has not explicitly requested a pull request.");
+        }
+        result = await executeTool(call.function.name,args,{pool,ownerUserId});
         } catch (error) {
           result = {error:String(error?.message || error).slice(0,500)};
         }
@@ -355,6 +359,8 @@ export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUs
     if(checkout.exitCode!==0) throw new Error("Could not create a publish branch: "+clip(await checkout.stderr(),500));
     const add=await sandbox.runCommand({cmd:"git",args:["add","-A"],cwd:repoPath});
     if(add.exitCode!==0) throw new Error("Could not stage changes: "+clip(await add.stderr(),500));
+    await sandbox.runCommand({cmd:"git",args:["config","user.name","Future WhatsApp Bot"],cwd:repoPath});
+    await sandbox.runCommand({cmd:"git",args:["config","user.email","bot@users.noreply.github.com"],cwd:repoPath});
     const commit=await sandbox.runCommand({cmd:"git",args:["commit","-m","Apply AI-assisted repository updates"],cwd:repoPath});
     if(commit.exitCode!==0) throw new Error("Could not create commit: "+clip(await commit.stderr(),500));
     const push=await sandbox.runCommand({cmd:"git",args:["push","-u","origin",branch],cwd:repoPath,env,timeoutMs:120000});
