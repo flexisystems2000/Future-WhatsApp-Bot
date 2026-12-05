@@ -93,14 +93,11 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
         state
       });
       const url = "https://github.com/login/oauth/authorize?" + params.toString();
-      await sendReply(sock, jid, msg, [
-        "🐙 CONNECT YOUR GITHUB ACCOUNT",
-        "",
-        "Open this secure GitHub authorisation link:",
-        url,
-        "",
-        "The link expires in 10 minutes. Approve access only if the GitHub page shows the expected Future WhatsApp Bot application."
-      ].join("\n"));
+      await sock.sendMessage(jid, {
+        text: "🐙 *CONNECT YOUR GITHUB ACCOUNT*\\n\\nTap the button below to securely authorise Future WhatsApp Bot. The link expires in 10 minutes.",
+        footer: "Future WhatsApp Bot · Secure account connection",
+        templateButtons: [{ index: 1, urlButton: { displayText: "Connect GitHub", url } }]
+      }, { quoted: msg });
       return true;
     }
 
@@ -168,9 +165,9 @@ export async function handleGitHubCallback({ pool, req, res, sock }) {
   const code = String(req.query.code || "");
   const oauthError = String(req.query.error_description || req.query.error || "");
 
-  if (oauthError) return res.status(400).send("GitHub authorisation was cancelled or denied. You can close this page.");
+  if (oauthError) return res.status(400).send(renderGitHubPage({ success:false, title:"Authorisation cancelled", message:"GitHub authorisation was cancelled or denied. Return to WhatsApp and tap Connect GitHub to try again." }));
   if (!/^[a-f0-9]{64}$/.test(state) || !code) {
-    return res.status(400).send("Invalid or incomplete GitHub authorisation callback. You can close this page.");
+    return res.status(400).send(renderGitHubPage({ success:false, title:"Invalid connection link", message:"This authorisation response is incomplete. Return to WhatsApp and start a fresh GitHub connection." }));
   }
 
   try {
@@ -181,7 +178,7 @@ export async function handleGitHubCallback({ pool, req, res, sock }) {
     );
     const stateValue = stateResult.rows[0]?.setting_value;
     if (!stateValue || !stateValue.ownerUserId || Number(stateValue.expiresAt) < Date.now()) {
-      return res.status(400).send("This GitHub authorisation link has expired or has already been used. Return to WhatsApp and try .github connect again.");
+      return res.status(400).send(renderGitHubPage({ success:false, title:"Link expired", message:"This one-time authorisation link has expired or was already used. Return to WhatsApp and tap Connect GitHub again." }));
     }
 
     const clientId = process.env.GITHUB_CLIENT_ID;
@@ -226,9 +223,9 @@ export async function handleGitHubCallback({ pool, req, res, sock }) {
       }).catch(error => console.error("[GitHub] WhatsApp confirmation failed:", error?.message || error));
     }
 
-    return res.status(200).send("<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>GitHub connected</title></head><body style=\"font-family:system-ui;max-width:560px;margin:12vh auto;padding:24px;color:#17202a\"><h2>GitHub connected successfully</h2><p>You can close this page and return to WhatsApp. Future WhatsApp Bot has confirmed the connection in your chat.</p></body></html>");
+    return res.status(200).send(renderGitHubPage({ success:true, title:"GitHub connected successfully", message:"Your GitHub account is now securely linked to your WhatsApp account. A confirmation has also been sent to your chat.", username:profile.login }));
   } catch (error) {
     console.error("[GitHub] OAuth callback failed:", error?.message || error);
-    return res.status(500).send("GitHub connection could not be completed. Return to WhatsApp and try .github connect again.");
+    return res.status(500).send(renderGitHubPage({ success:false, title:"Something went wrong", message:"GitHub could not finish connecting your account. Return to WhatsApp and tap Connect GitHub to try again." }));
   }
 }
