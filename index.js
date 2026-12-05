@@ -861,6 +861,7 @@ async function handlePublicCommands(sock, msg, text, jid, isFromMe) {
 
   if (command === ".unmute") {
     state.mutedChats.delete(jid);
+    await saveRuntimeSettings();
     await sock.sendMessage(jid, { text: "🔊 Bot unmuted for this chat." }, { quoted: msg });
     return true;
   }
@@ -1085,17 +1086,20 @@ async function handleAdminCommands(sock, msg, text, jid) {
 
   if (commandLower === ".away on") {
     state.isAway = true;
+    await saveRuntimeSettings();
     await sock.sendMessage(jid, { text: "🌙 Away mode activated. Bot will auto-reply." }, { quoted: msg });
     return true;
   }
   if (commandLower === ".away off") {
     state.isAway = false;
+    await saveRuntimeSettings();
     await sock.sendMessage(jid, { text: "☀️ Away mode deactivated. Bot will stay quiet." }, { quoted: msg });
     return true;
   }
 
   if (commandLower === ".mute") {
     state.mutedChats.add(jid);
+    await saveRuntimeSettings();
     await sock.sendMessage(jid, { text: "🔇 Bot muted for this chat." }, { quoted: msg });
     return true;
   }
