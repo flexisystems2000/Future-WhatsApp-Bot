@@ -4,7 +4,7 @@ import { Sandbox } from "@vercel/sandbox";
 const MAX_COMMAND_LENGTH = 1800;
 const COMMAND_TIMEOUT_MS = 120_000;
 const OUTPUT_LIMIT = 2800;
-const WORKDIR = "/vercel/sandbox";
+const WORKDIR = "/tmp/future-whatsapp-workspace";
 
 function getVercelConfig() {
   const token = process.env.VERCEL_TOKEN;
@@ -200,6 +200,14 @@ export async function handleDeveloperCommand({ pool, sock, msg, text, jid, owner
 
       await sock.sendMessage(jid, { react: { text: "⚙️", key: msg.key } }).catch(() => {});
       const sandbox = await getSandboxByName(record.sandbox_name, getVercelConfig());
+      // The universal image does not guarantee /vercel/sandbox exists.
+      // Create a stable per-sandbox working directory from the filesystem root.
+      await sandbox.runCommand({
+        cmd: "mkdir",
+        args: ["-p", WORKDIR],
+        cwd: "/",
+        timeoutMs: 10_000
+      });
       const result = await sandbox.runCommand({
         cmd: "bash",
         args: ["-lc", commandText],
