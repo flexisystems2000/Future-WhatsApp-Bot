@@ -98,6 +98,18 @@ export async function getDeveloperSandbox(pool, ownerUserId) {
   return workspace.sandbox;
 }
 
+export async function stopDeveloperSandbox(pool, ownerUserId) {
+  const record = await getWorkspaceRecord(pool, ownerUserId);
+  if (!record) return false;
+  const sandbox = await getSandboxByName(record.sandbox_name, getVercelConfig());
+  await sandbox.stop();
+  await pool.query(
+    "UPDATE developer_workspaces SET status = 'stopped', updated_at = NOW(), last_used_at = NOW() WHERE owner_user_id = $1",
+    [ownerUserId]
+  );
+  return true;
+}
+
 function clipOutput(value) {
   const text = String(value || "").trim();
   if (!text) return "";
