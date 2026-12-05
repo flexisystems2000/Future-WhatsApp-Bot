@@ -338,7 +338,8 @@ export function shouldHandleGitHubIntent(text) {
   return /\b(?:my|this|the)\s+(?:github\s+)?(?:repo|repository|codebase|file)\b.*\b(?:inspect|check|read|fix|edit|update|change|modify|search|test|build|review|create|download|delete|commit|push)\b/i.test(value) ||
     /\b(?:github|repository|repo|file)\b.*\b(?:connect|list|inspect|check|read|fix|edit|update|change|modify|search|test|build|review|create|download|delete|commit|push|pull request|workflow)\b/i.test(value) ||
     /\b(?:create|fix|edit|update|change|modify|inspect|review|search|test|build|download|delete)\s+(?:(?:a|the|my|this|new|private|public)\s+){0,4}(?:github\s+)?(?:repo|repository|codebase|file)\b/i.test(value) ||
-    /\b(?:create|open|submit|make)\s+(?:a\s+)?(?:pull request|pr)\b/i.test(value);
+    /\b(?:create|open|submit|make)\s+(?:a\s+)?(?:pull request|pr)\b/i.test(value) ||
+    /\b(?:commit|push)\b.*\b(?:github|repo|repository|branch)\b/i.test(value);
 }
 
 async function compactTaskHistory(pool, task) {
