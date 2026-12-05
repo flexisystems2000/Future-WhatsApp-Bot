@@ -15,8 +15,35 @@ if (!process.env.AUTH_ENCRYPTION_KEY) throw new Error("AUTH_ENCRYPTION_KEY is re
 const encryptionKey = Buffer.from(process.env.AUTH_ENCRYPTION_KEY, "base64");
 if (encryptionKey.length !== 32) throw new Error("AUTH_ENCRYPTION_KEY must be a base64-encoded 32-byte key.");
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5, idleTimeoutMillis: 30000, connectionTimeoutMillis: 15000 });
-function serialize(value) { return JSON.stringify(value); }
-function deserialize(value) { return JSON.parse(value, (_key, item) => item && item.type === "Buffer" && Array.isArray(item.data) ? Buffer.from(item.data) : item); }
+// Baileys auth contains Buffer and Uint8Array values. Plain JSON corrupts them.
+function bufferJSONReplacer(_key, value) {
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    return { type: "Buffer", data: Buffer.from(value).toString("base64") };
+  }
+  // Buffer.toJSON() runs before the replacer, so handle its resulting object too.
+  if (value && value.type === "Buffer" && Array.isArray(value.data)) {
+    return { type: "Buffer", data: Buffer.from(value.data).toString("base64") };
+  }
+  return value;
+}
+function bufferJSONReviver(_key, value) {
+  if (value && value.type === "Buffer" && typeof value.data === "string") {
+    return Buffer.from(value.data, "base64");
+  }
+  // Backward compatibility with auth rows written by the previous serializer.
+  if (value && value.type === "Buffer" && Array.isArray(value.data)) {
+    return Buffer.from(value.data);
+  }
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const entries = Object.entries(value);
+    if (entries.length && entries.every(([key, item]) => /^\\d+$/.test(key) && typeof item === "number")) {
+      return Buffer.from(entries.sort((a, b) => Number(a[0]) - Number(b[0])).map(([, item]) => item));
+    }
+  }
+  return value;
+}
+function serialize(value) { return JSON.stringify(value, bufferJSONReplacer); }
+function deserialize(value) { return JSON.parse(value, bufferJSONReviver); }
 function encryptPayload(value) {
   const iv = randomBytes(12), cipher = createCipheriv("aes-256-gcm", encryptionKey, iv);
   const encrypted = Buffer.concat([cipher.update(serialize(value), "utf8"), cipher.final()]);
@@ -32,34 +59,83 @@ function decryptPayload(value) {
 async function initPostgresAuthState(sessionId = "default") {
   const existing = await pool.query("SELECT payload FROM bot_auth_creds WHERE session_id = $1", [sessionId]);
   const creds = existing.rowCount ? decryptPayload(existing.rows[0].payload) : initAuthCreds();
-  if (!existing.rowCount) await pool.query("INSERT INTO bot_auth_creds (session_id, payload) VALUES ($1, $2) ON CONFLICT (session_id) DO NOTHING", [sessionId, encryptPayload(creds)]);
+  if (!existing.rowCount) {
+    await pool.query(
+      "INSERT INTO bot_auth_creds (session_id, payload) VALUES ($1, $2) ON CONFLICT (session_id) DO NOTHING",
+      [sessionId, encryptPayload(creds)]
+    );
+  }
+
+  // Serialize credential writes so an older asynchronous update cannot overwrite a newer one.
+  let credsWriteQueue = Promise.resolve();
   const keys = {
     async get(type, ids) {
       if (!ids?.length) return {};
-      const result = await pool.query("SELECT key_id, payload FROM bot_auth_keys WHERE session_id = $1 AND key_type = $2 AND key_id = ANY($3::text[])", [sessionId, type, ids.map(String)]);
-      return Object.fromEntries(result.rows.map(row => {
+      const result = await pool.query(
+        "SELECT key_id, payload FROM bot_auth_keys WHERE session_id = $1 AND key_type = $2 AND key_id = ANY($3::text[])",
+        [sessionId, type, ids.map(String)]
+      );
+      const values = {};
+      for (const row of result.rows) {
         let value = decryptPayload(row.payload);
-        if (type === "app-state-sync-key" && value) value = proto.Message.AppStateSyncKeyData.fromObject(value);
-        return [row.key_id, value];
-      }));
+        if (type === "app-state-sync-key" && value) {
+          value = proto.Message.AppStateSyncKeyData.fromObject(value);
+        }
+        values[row.key_id] = value;
+      }
+      return values;
     },
     async set(data) {
+      const entries = [];
+      for (const [type, records] of Object.entries(data || {})) {
+        for (const [id, value] of Object.entries(records || {})) {
+          entries.push({ type, id: String(id), value });
+        }
+      }
+      if (!entries.length) return;
+
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
-        for (const [type, entries] of Object.entries(data || {})) for (const [id, value] of Object.entries(entries || {})) {
-          if (value === null || value === undefined) await client.query("DELETE FROM bot_auth_keys WHERE session_id = $1 AND key_type = $2 AND key_id = $3", [sessionId, type, String(id)]);
-          else await client.query("INSERT INTO bot_auth_keys (session_id, key_type, key_id, payload) VALUES ($1, $2, $3, $4) ON CONFLICT (session_id, key_type, key_id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()", [sessionId, type, String(id), encryptPayload(value)]);
+        for (const { type, id, value } of entries) {
+          if (value === null || value === undefined) {
+            await client.query(
+              "DELETE FROM bot_auth_keys WHERE session_id = $1 AND key_type = $2 AND key_id = $3",
+              [sessionId, type, id]
+            );
+          } else {
+            await client.query(
+              "INSERT INTO bot_auth_keys (session_id, key_type, key_id, payload) VALUES ($1, $2, $3, $4) ON CONFLICT (session_id, key_type, key_id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()",
+              [sessionId, type, id, encryptPayload(value)]
+            );
+          }
         }
         await client.query("COMMIT");
-      } catch (error) { await client.query("ROLLBACK"); throw error; }
-      finally { client.release(); }
+        console.log(`🔐 [Auth DB] Persisted ${entries.length} Signal-key changes for session ${sessionId}.`);
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        console.error("[Auth DB] Signal-key write failed:", error);
+        throw error;
+      } finally {
+        client.release();
+      }
     }
   };
+
   return {
     state: { creds, keys },
     async saveCreds() {
-      await pool.query("INSERT INTO bot_auth_creds (session_id, payload) VALUES ($1, $2) ON CONFLICT (session_id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()", [sessionId, encryptPayload(creds)]);
+      const snapshot = deserialize(serialize(creds));
+      const payload = encryptPayload(snapshot);
+      const write = credsWriteQueue.then(() => pool.query(
+        "INSERT INTO bot_auth_creds (session_id, payload) VALUES ($1, $2) ON CONFLICT (session_id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()",
+        [sessionId, payload]
+      ));
+      credsWriteQueue = write.catch(error => {
+        console.error("[Auth DB] Credential write failed:", error);
+      });
+      await write;
+      console.log(`🔐 [Auth DB] Credentials persisted for session ${sessionId}.`);
     }
   };
 }
@@ -563,18 +639,25 @@ async function startBot() {
     printQRInTerminal: false
   });
 
-  sock.ev.on("creds.update", saveCreds);
+  sock.ev.on("creds.update", () => {
+    saveCreds().catch(error => console.error("[Auth DB] creds.update handler failed:", error));
+  });
 
   sock.ev.on("connection.update", ({ connection, lastDisconnect }) => {
+    if (connection) console.log(`[WhatsApp] Connection state: ${connection}`);
     if (connection === "close") {
       isConnected = false;
-      const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+      const statusCode = lastDisconnect?.error?.output?.statusCode;
+      console.warn("[WhatsApp] Connection closed; status:", statusCode ?? "unknown");
+      const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
       if (shouldReconnect) {
-        setTimeout(startBot, 3000);
+        setTimeout(() => startBot().catch(error => console.error("[WhatsApp] Reconnect failed:", error)), 3000);
+      } else {
+        console.error("[WhatsApp] Logged out. A fresh pairing is required.");
       }
     } else if (connection === "open") {
       isConnected = true;
-      console.log("✅ Personal Multi-AI WhatsApp Bot Active with NLCU & History!");
+      console.log("✅ Personal Multi-AI WhatsApp Bot Active with PostgreSQL-backed auth.");
     }
   });
 
