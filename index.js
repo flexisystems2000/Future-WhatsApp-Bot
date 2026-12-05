@@ -238,7 +238,8 @@ async function createAICompletion(messages, { vision = false, reasoning = false,
         model,
         messages,
         temperature,
-        max_tokens: maxTokens
+        max_tokens: maxTokens,
+        ...(vision ? {} : { reasoning_effort: reasoning ? "high" : "medium", include_reasoning: false })
       });
       currentGroqKeyIndex = (index + 1) % groqApiKeys.length;
       console.log(`[AI] Request completed via Groq (${model}; ${vision ? "vision" : reasoning ? "reasoning" : "chat"}).`);
