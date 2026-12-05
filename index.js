@@ -1615,7 +1615,7 @@ async function handleAIResponse(sock, msg, text, jid) {
     console.error("[AI] Text response failed:", err?.message || err);
     await sock.sendPresenceUpdate('paused', jid).catch(() => {});
     if (/AI providers are not configured/i.test(String(err?.message || ""))) {
-      await sock.sendMessage(jid, { text: "⚙️ AI is not configured yet. The bot administrator needs to add GROQ_API_KEY and GROQ_API_KEY in Render." }, { quoted: msg }).catch(() => {});
+      await sock.sendMessage(jid, { text: "⚙️ AI is not configured yet. The bot administrator needs to add GROQ_API_KEY in Render." }, { quoted: msg }).catch(() => {});
     }
   }
 }
