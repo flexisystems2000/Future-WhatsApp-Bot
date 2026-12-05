@@ -1256,7 +1256,7 @@ async function handlePublicCommands(sock, msg, text, jid, isFromMe) {
     }
 
     menuText += `\n\n🌟 *Core Engines:*
-▫️ *Text:* Groq GPT-OSS 20B\n▫️ *Reasoning:* Groq GPT-OSS 120B\n▫️ *Vision:* Groq Qwen 3.8 27B
+▫️ *Text:* xKiro Command A Reasoning\n▫️ *Reasoning:* Groq GPT-OSS 120B\n▫️ *Vision:* Groq Qwen 3.8 27B
 ▫️ *Images:* Puter AI Engine`;
 
     await sock.sendMessage(jid, { text: menuText }, { quoted: msg });
