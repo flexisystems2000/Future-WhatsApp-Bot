@@ -102,6 +102,63 @@ async function executeTool(name, args, context) {
     };
   }
 
+  if (name === "create_repository") {
+    const repoName = String(args.name || "").trim();
+    if (!/^[A-Za-z0-9_.-]{1,100}$/.test(repoName) || repoName === "." || repoName === "..") {
+      throw new Error("Repository names must be 1-100 characters and use letters, numbers, dots, underscores or hyphens.");
+    }
+    const payload = {
+      name:repoName,
+      description:String(args.description || "").slice(0,350),
+      private:args.private !== false,
+      auto_init:true
+    };
+    const created = await githubRequest(token, "/user/repos", {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(payload)
+    });
+    return {
+      full_name:created.full_name,
+      private:Boolean(created.private),
+      default_branch:created.default_branch || "main",
+      html_url:created.html_url,
+      clone_url:created.clone_url,
+      created:true
+    };
+  }
+
+  if (name === "download_repository") {
+    const repo = safeRepo(args.repository);
+    const meta = await githubRequest(token, "/repos/" + repo);
+    const ref = String(args.ref || meta.default_branch || "main").trim();
+    if (!ref || ref.length > 250) throw new Error("Provide a valid branch, tag, or commit reference.");
+    return {
+      repository:meta.full_name,
+      ref,
+      format:"zip",
+      download_url:"https://github.com/" + repo + "/archive/refs/heads/" + encodeURIComponent(ref) + ".zip",
+      note:"Open this link while signed in to GitHub with access to the repository. GitHub will download the ZIP archive."
+    };
+  }
+
+  if (name === "download_repository_file") {
+    const repo = safeRepo(args.repository);
+    const filePath = safeRepoPath(args.path);
+    const ref = String(args.ref || "").trim();
+    const query = ref ? "?ref=" + encodeURIComponent(ref) : "";
+    const data = await githubRequest(token, "/repos/" + repo + "/contents/" + filePath.split("/").map(encodeURIComponent).join("/") + query);
+    if (Array.isArray(data) || data.type !== "file") throw new Error("That path is not a single file.");
+    return {
+      repository:repo,
+      path:filePath,
+      file_name:data.name,
+      download_page:"https://github.com/" + repo + "/blob/" + encodeURIComponent(ref || "HEAD") + "/" + filePath.split("/").map(encodeURIComponent).join("/"),
+      download_url:data.download_url || null,
+      note:"Open the GitHub file page while signed in. Use its Download raw file option; private files require repository access."
+    };
+  }
+
   if (name === "inspect_repository") {
     const repo = safeRepo(args.repository);
     const meta = await githubRequest(token, "/repos/" + repo);
@@ -167,6 +224,21 @@ async function executeTool(name, args, context) {
     return { written:true, repository:repo, path:filePath, characters:content.length, note:"Changes are only in the user's private sandbox; nothing has been pushed to GitHub." };
   }
 
+  if (name === "delete_workspace_file") {
+    const repo = safeRepo(args.repository);
+    const filePath = safeRepoPath(args.path);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const absolutePath = path.posix.join(repoPath, filePath);
+    const result = await sandbox.runCommand({cmd:"rm",args:["-f","--",absolutePath],cwd:"/"});
+    if (result.exitCode !== 0) throw new Error("Could not remove that workspace file.");
+    await pool.query(
+      "INSERT INTO bot_settings (setting_key, setting_value) VALUES ($1, $2::jsonb) " +
+      "ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()",
+      ["github_agent_workspace:" + ownerUserId, JSON.stringify({ repository:repo, repoPath, updatedAt:new Date().toISOString() })]
+    );
+    return { deleted:true, repository:repo, path:filePath, note:"The file was removed from the private workspace only. Publish separately to apply the deletion on GitHub." };
+  }
+
   if (name === "run_project_check") {
     const repo = safeRepo(args.repository);
     const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
@@ -211,11 +283,15 @@ async function executeTool(name, args, context) {
 
 const toolDefinitions = [
   {type:"function",function:{name:"list_repositories",description:"List repositories belonging to the connected GitHub user.",parameters:{type:"object",properties:{},additionalProperties:false}}},
+  {type:"function",function:{name:"create_repository",description:"Create a new private GitHub repository for the connected user. Set private=false only when the user explicitly asks for a public repository.",parameters:{type:"object",properties:{name:{type:"string"},description:{type:"string"},private:{type:"boolean"}},required:["name"],additionalProperties:false}}},
+  {type:"function",function:{name:"download_repository",description:"Create a GitHub ZIP download link for a repository the connected user can access.",parameters:{type:"object",properties:{repository:{type:"string"},ref:{type:"string"}},required:["repository"],additionalProperties:false}}},
+  {type:"function",function:{name:"download_repository_file",description:"Get a GitHub download page and raw download URL for one repository file.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"},ref:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
   {type:"function",function:{name:"inspect_repository",description:"Inspect repository metadata and a bounded list of tracked file paths.",parameters:{type:"object",properties:{repository:{type:"string"},ref:{type:"string"}},required:["repository"],additionalProperties:false}}},
   {type:"function",function:{name:"read_repository_file",description:"Read one text file from a repository, returning a bounded excerpt.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"},ref:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
   {type:"function",function:{name:"search_repository",description:"Search source text in the connected user's isolated sandbox clone.",parameters:{type:"object",properties:{repository:{type:"string"},query:{type:"string"}},required:["repository","query"],additionalProperties:false}}},
   {type:"function",function:{name:"prepare_repository_workspace",description:"Clone or resume a repository in the user's private persistent sandbox.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
   {type:"function",function:{name:"write_workspace_file",description:"Create or replace a file in the user's private sandbox only. Never pushes to GitHub.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"},content:{type:"string"}},required:["repository","path","content"],additionalProperties:false}}},
+  {type:"function",function:{name:"delete_workspace_file",description:"Remove a file from the private workspace only. Never deletes a file directly from GitHub; publishing is a separate confirmed action.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
   {type:"function",function:{name:"run_project_check",description:"Run one allowlisted project check in the user's sandbox.",parameters:{type:"object",properties:{repository:{type:"string"},check:{type:"string",enum:["npm test","npm build","npm lint","node syntax check","python tests"]},path:{type:"string"}},required:["repository","check"],additionalProperties:false}}},
   {type:"function",function:{name:"create_pull_request",description:"Create a pull request from an already-pushed branch. Only do this when the user explicitly asks.",parameters:{type:"object",properties:{repository:{type:"string"},title:{type:"string"},head:{type:"string"},base:{type:"string"},body:{type:"string"}},required:["repository","title","head","base"],additionalProperties:false}}}
 ];
@@ -245,9 +321,9 @@ async function runModel(messages) {
 export function shouldHandleGitHubIntent(text) {
   const value = String(text || "").trim();
   if (/^\.github(?:\s|$)/i.test(value)) return /^\.github\s+ask\b/i.test(value);
-  return /\b(?:my|this|the)\s+(?:github\s+)?(?:repo|repository|codebase)\b.*\b(?:inspect|check|read|fix|update|change|search|test|build|review|create)\b/i.test(value) ||
-    /\b(?:github|repository|repo)\b.*\b(?:connect|list|inspect|check|read|fix|update|change|search|test|build|review|create|pull request|workflow)\b/i.test(value) ||
-    /\b(?:fix|inspect|review|search|test|build)\s+(?:my\s+)?(?:github\s+)?(?:repo|repository|codebase)\b/i.test(value);
+  return /\b(?:my|this|the)\s+(?:github\s+)?(?:repo|repository|codebase)\b.*\b(?:inspect|check|read|fix|update|change|search|test|build|review|create|download|delete)\b/i.test(value) ||
+    /\b(?:github|repository|repo)\b.*\b(?:connect|list|inspect|check|read|fix|update|change|search|test|build|review|create|download|delete|pull request|workflow)\b/i.test(value) ||
+    /\b(?:fix|inspect|review|search|test|build|download|delete)\s+(?:my\s+)?(?:github\s+)?(?:repo|repository|codebase|file)\b/i.test(value);
 }
 
 async function compactTaskHistory(pool, task) {
@@ -645,11 +721,12 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "Use the available tools for factual repository operations; never pretend a tool ran.",
         "The connected user's GitHub account is private. Never reveal credentials or another user's data.",
         "Inspect only the files needed for the request. Prefer search_repository and read_repository_file over loading whole repositories.",
-        "For coding work, prepare the private sandbox, inspect relevant files, make focused edits with write_workspace_file only when the user explicitly asks to change code, then run the closest available project check.",
-        "Sandbox edits are not published. Never claim a change is on GitHub unless a publish operation actually succeeded.",
-        "Do not delete repositories, change permissions, expose secrets, or run arbitrary shell commands.",
+        "You can create private repositories, inspect repositories, read files, search code, create or replace files in the private workspace, delete workspace files when explicitly requested, run allowlisted checks, and provide GitHub ZIP/file download links.",
+        "For coding work, prepare the private workspace, inspect relevant files, make focused edits with write_workspace_file only when the user explicitly asks to change code, then run the closest available project check.",
+        "Workspace edits are not published. Never claim a change is on GitHub unless the user completed the explicit .github publish confirmation and the push succeeded.",
+        "Never delete repositories, change permissions, expose secrets, or run arbitrary shell commands. Only delete individual workspace files when the user explicitly requests deletion.",
         "Ask before creating a pull request unless the user explicitly requested one.",
-        "Continue automatically across execution chunks. The task state is saved in Neon and the same private Vercel Sandbox is resumed after each chunk or service restart.",
+        "Continue automatically across execution chunks without asking the user to send a continue command. Do not reveal internal databases, hosting providers, sandbox names, environment variables, credentials, or implementation details in user-facing messages.",
         "Do not ask the user to send a continue command. Continue until the task is complete or a genuine blocker is reached.",
         "Keep tool outputs concise and explain any checks that could not be run."
       ].join("\n")},
@@ -677,7 +754,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
     );
 
     await sock.sendMessage(jid,{
-      text:"🧑‍💻 Your GitHub task has been queued. I’ll keep working automatically, save progress in Neon, and resume the same private sandbox between execution chunks. I’ll message you when it’s complete or if a real blocker needs your attention."
+      text:"🧑‍💻 Your GitHub task has started. I’ll work on your request and keep you updated. I’ll notify you when it’s complete or if I need anything from you."
     },{quoted:msg}).catch(error => console.warn("[GitHub Agent] Could not send task-start notice:",error?.message || error));
     console.log("[GitHub Agent] Queued durable task " + TASK_KEY_PREFIX + taskId + ".");
     return true;
@@ -689,8 +766,8 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
 }
 
 export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUserId}) {
+  const command = String(text || "").trim();
   if (!/^\.github\s+publish(?:\s|$)/i.test(command)) return false;
-  if (!/^\\.github\\s+publish(?:\\s|$)/i.test(command)) return false;
   if (jid.endsWith("@g.us")) {
     await sock.sendMessage(jid,{text:"🔒 Publishing GitHub changes is private. Please DM me."},{quoted:msg});
     return true;
@@ -711,6 +788,7 @@ export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUs
     const repoPath=state.repoPath;
     const status=await sandbox.runCommand({cmd:"git",args:["status","--short"],cwd:repoPath});
     const statusText=String(await status.stdout()).trim();
+    if (status.exitCode !== 0) throw new Error("Could not inspect the workspace changes.");
     if (!statusText) {
       await sock.sendMessage(jid,{text:"Your sandbox repository has no changes to publish."},{quoted:msg});
       return true;
@@ -718,7 +796,7 @@ export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUs
     const confirm=/^\.github\s+publish\s+confirm$/i.test(command);
     const pendingKey="github_publish_confirmation:"+ownerUserId;
     if (!confirm) {
-      const diff=await sandbox.runCommand({cmd:"git",args:["diff","--stat"],cwd:repoPath});
+      const diff=await sandbox.runCommand({cmd:"git",args:["diff","--stat","HEAD"],cwd:repoPath});
       const diffText=String(await diff.stdout()).trim();
       await pool.query(
         "INSERT INTO bot_settings (setting_key,setting_value) VALUES ($1,$2::jsonb) " +
@@ -740,7 +818,7 @@ export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUs
     }
     const pendingResult=await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1",[pendingKey]);
     const pending=pendingResult.rows[0]?.setting_value;
-    if (!pending || pending.repository!==state.repository || Number(pending.expiresAt)<Date.now()) {
+    if (!pending || pending.repository!==state.repository || pending.repoPath!==state.repoPath || Number(pending.expiresAt)<Date.now()) {
       await pool.query("DELETE FROM bot_settings WHERE setting_key=$1",[pendingKey]);
       await sock.sendMessage(jid,{text:"Your publish confirmation is missing or expired. Send .github publish to review the current changes again."},{quoted:msg});
       return true;
