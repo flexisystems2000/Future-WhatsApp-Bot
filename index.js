@@ -213,62 +213,42 @@ function isBotMentioned(sock, msg, text = "") {
   return mentionMatchesBot || mentionsFuture;
 }
 
-// AI routing: Groq handles fast everyday text; xKiro is the reasoning/vision fallback.
+// Groq handles all AI inference: chat, advanced reasoning, and vision.
 const groqApiKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(k => k.trim()).filter(Boolean);
-const xkiroApiKey = (process.env.XKIRO_API_KEY || "").trim();
 const GROQ_CHAT_MODEL = process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-20b";
-const XKIRO_CHAT_MODEL = process.env.XKIRO_CHAT_MODEL || "cohere/command-a-reasoning";
-const XKIRO_VISION_MODEL = process.env.XKIRO_VISION_MODEL || "cohere/command-a-vision";
+const GROQ_REASONING_MODEL = process.env.GROQ_REASONING_MODEL || "openai/gpt-oss-120b";
+const GROQ_VISION_MODEL = process.env.GROQ_VISION_MODEL || "qwen/qwen3.8-27b";
 let currentGroqKeyIndex = 0;
 
-function makeAIClient(provider, apiKey) {
-  return new OpenAI({
-    apiKey,
-    baseURL: provider === "groq" ? "https://api.groq.com/openai/v1" : "https://api.xkiro.com/v1"
-  });
+function makeAIClient(apiKey) {
+  return new OpenAI({ apiKey, baseURL: "https://api.groq.com/openai/v1" });
 }
 
-async function createAICompletion(messages, { vision = false, maxTokens = 500, temperature = 0.7 } = {}) {
-  const providers = [];
-  if (!vision) {
-    for (let i = 0; i < groqApiKeys.length; i++) {
-      const index = (currentGroqKeyIndex + i) % groqApiKeys.length;
-      providers.push({ name: "Groq", type: "groq", key: groqApiKeys[index], index, model: GROQ_CHAT_MODEL });
-    }
+async function createAICompletion(messages, { vision = false, reasoning = false, maxTokens = 500, temperature = 0.7 } = {}) {
+  if (!groqApiKeys.length) {
+    throw new Error("Groq AI is not configured. Add GROQ_API_KEY (or GROQ_API_KEYS) to Render.");
   }
-  if (xkiroApiKey) {
-    providers.push({
-      name: "xKiro",
-      type: "xkiro",
-      key: xkiroApiKey,
-      model: vision ? XKIRO_VISION_MODEL : XKIRO_CHAT_MODEL
-    });
-  }
-  if (!providers.length) {
-    throw new Error("AI providers are not configured. Add GROQ_API_KEY and XKIRO_API_KEY to Render.");
-  }
-
+  const model = vision ? GROQ_VISION_MODEL : reasoning ? GROQ_REASONING_MODEL : GROQ_CHAT_MODEL;
   let lastError;
-  for (const provider of providers) {
+  for (let attempt = 0; attempt < groqApiKeys.length; attempt++) {
+    const index = (currentGroqKeyIndex + attempt) % groqApiKeys.length;
     try {
-      const client = makeAIClient(provider.type, provider.key);
+      const client = makeAIClient(groqApiKeys[index]);
       const completion = await client.chat.completions.create({
-        model: provider.model,
+        model,
         messages,
         temperature,
         max_tokens: maxTokens
       });
-      if (provider.type === "groq" && groqApiKeys.length) {
-        currentGroqKeyIndex = (provider.index + 1) % groqApiKeys.length;
-      }
-      console.log(`[AI] Request completed via ${provider.name} (${provider.model}).`);
+      currentGroqKeyIndex = (index + 1) % groqApiKeys.length;
+      console.log(`[AI] Request completed via Groq (${model}; ${vision ? "vision" : reasoning ? "reasoning" : "chat"}).`);
       return completion;
     } catch (error) {
       lastError = error;
-      console.error(`[AI] ${provider.name} request failed (${provider.model}):`, error?.message || error);
+      console.error(`[AI] Groq request failed (${model}):`, error?.message || error);
     }
   }
-  throw lastError || new Error("All configured AI providers failed.");
+  throw lastError || new Error("All configured Groq API keys failed.");
 }
 
 // 2. Initialize Puter for Image Generation
@@ -566,8 +546,8 @@ app.post("/api/pair", async (req, res) => {
   }
 });
 
-// --- OpenRouter Vision & Text Handlers with Key Rotation ---
-async function callOpenRouterVision(systemPrompt, base64Image, userText) {
+// --- Groq Vision & Text Handlers with Key Rotation ---
+async function callGroqVision(systemPrompt, base64Image, userText) {
   const messages = [
     { role: "system", content: systemPrompt },
     {
@@ -582,7 +562,7 @@ async function callOpenRouterVision(systemPrompt, base64Image, userText) {
   return completion.choices[0]?.message?.content || "No response generated.";
 }
 
-async function callOpenRouterChatWithHistory(systemPrompt, jid, userText) {
+async function callGroqChatWithHistory(systemPrompt, jid, userText) {
   if (!chatHistories.has(jid)) {
     const saved = await pool.query("SELECT history FROM bot_chat_histories WHERE jid = $1", [jid]);
     chatHistories.set(jid, saved.rows[0]?.history || []);
@@ -628,8 +608,8 @@ async function callOpenRouterChatWithHistory(systemPrompt, jid, userText) {
   }
 }
 
-async function callOpenRouterGemini(systemPrompt, userText) {
-  return callOpenRouterChatWithHistory(systemPrompt, "default_system", userText);
+async function callGroqGemini(systemPrompt, userText) {
+  return callGroqChatWithHistory(systemPrompt, "default_system", userText);
 }
 
 // --- Natural Language Command Parser ---
@@ -664,7 +644,7 @@ async function parseNaturalCommand(userText) {
   `;
 
   try {
-    const rawResult = await callOpenRouterGemini(commandParserPrompt, userText);
+    const rawResult = await callGroqGemini(commandParserPrompt, userText);
     const cleanResult = rawResult.trim();
     if (cleanResult.startsWith("{") && cleanResult.endsWith("}")) {
       return JSON.parse(cleanResult);
@@ -692,7 +672,7 @@ async function extractAndLearnFact(messageText) {
       3. Do NOT add explanation or quotes. Return ONLY the factual statement or NONE.
     `;
 
-    const extractedFact = await callOpenRouterGemini(extractionPrompt, "Extract fact if present.");
+    const extractedFact = await callGroqGemini(extractionPrompt, "Extract fact if present.");
     const cleanFact = extractedFact ? extractedFact.trim() : "NONE";
 
     if (cleanFact !== "NONE" && cleanFact.length > 5 && !cleanFact.includes("NONE")) {
@@ -709,7 +689,7 @@ async function extractAndLearnFact(messageText) {
   }
 }
 
-// --- Background Auto-Archiving from Images via OpenRouter Vision ---
+// --- Background Auto-Archiving from Images via Groq Vision ---
 async function archiveMediaWithAutoInstruction(imageMessage, captionText) {
   try {
     if (!imageMessage?.mediaKey || !Buffer.from(imageMessage.mediaKey).length) {
@@ -729,7 +709,7 @@ async function archiveMediaWithAutoInstruction(imageMessage, captionText) {
     let instruction = captionText ? captionText.replace(/^\.remember\s*/i, "").trim() : "";
     if (!instruction) {
       const visionPrompt = "Describe this image concisely so a bot knows when to send it to customers. Return ONLY the short description.";
-      const description = await callOpenRouterVision("You are a helpful media archivist.", buffer.toString("base64"), visionPrompt);
+      const description = await callGroqVision("You are a helpful media archivist.", buffer.toString("base64"), visionPrompt);
       instruction = description ? description.trim() : "Important business image";
     }
     const mediaId = await saveMedia(buffer, instruction, imageMessage.mimetype || "image/jpeg");
@@ -948,7 +928,7 @@ async function startBot() {
         const hasImage = messageContent?.imageMessage;
 
         // Handle owner dot-commands locally; never send them to the AI parser.
-        // Exact .menu/.help gets a fast path independent of OpenRouter.
+        // Exact .menu/.help gets a fast path independent of Groq.
         const trimmedCommandText = text.trim();
         if (trimmedCommandText.startsWith(".")) {
           if (hasImage) {
@@ -1071,10 +1051,10 @@ async function startBot() {
       // Check if muted
       if (state.mutedChats.has(jid)) continue;
 
-      // Handle Incoming Customer Images with OpenRouter Vision
+      // Handle Incoming Customer Images with Groq Vision
       const hasImage = messageContent?.imageMessage;
       if (hasImage && state.isAway) {
-        await handleOpenRouterVisionResponse(sock, msg, hasImage, text || "Describe this image", jid);
+        await handleGroqVisionResponse(sock, msg, hasImage, text || "Describe this image", jid);
         continue;
       }
 
@@ -1268,7 +1248,7 @@ async function handlePublicCommands(sock, msg, text, jid, isFromMe) {
     }
 
     menuText += `\n\n🌟 *Core Engines:*
-▫️ *Text:* Groq with xKiro reasoning fallback\n▫️ *Vision:* xKiro
+▫️ *Text:* Groq (chat + reasoning)\n▫️ *Reasoning:* Groq GPT-OSS 120B\n▫️ *Vision:* Groq Qwen 3.8 27B
 ▫️ *Images:* Puter AI Engine`;
 
     await sock.sendMessage(jid, { text: menuText }, { quoted: msg });
@@ -1524,7 +1504,7 @@ async function handleAdminCommands(sock, msg, text, jid) {
 }
 
 /**
- * Groq-first text response with xKiro reasoning fallback, plus Puter image generation and media vault dispatch.
+ * Groq-powered text response, plus Puter image generation and media vault dispatch.
  */
 async function handleAIResponse(sock, msg, text, jid) {
   try {
@@ -1571,7 +1551,7 @@ async function handleAIResponse(sock, msg, text, jid) {
         : "No custom personal instructions are set for this user."
     ].join("\n\n");
 
-    const rawResponse = await callOpenRouterChatWithHistory(systemInstruction, jid, text);
+    const rawResponse = await callGroqChatWithHistory(systemInstruction, jid, text);
     
     await new Promise(resolve => setTimeout(resolve, 1500));
     await sock.sendPresenceUpdate('paused', jid);
@@ -1634,15 +1614,15 @@ async function handleAIResponse(sock, msg, text, jid) {
     console.error("[AI] Text response failed:", err?.message || err);
     await sock.sendPresenceUpdate('paused', jid).catch(() => {});
     if (/AI providers are not configured/i.test(String(err?.message || ""))) {
-      await sock.sendMessage(jid, { text: "⚙️ AI is not configured yet. The bot administrator needs to add GROQ_API_KEY and XKIRO_API_KEY in Render." }, { quoted: msg }).catch(() => {});
+      await sock.sendMessage(jid, { text: "⚙️ AI is not configured yet. The bot administrator needs to add GROQ_API_KEY and GROQ_API_KEY in Render." }, { quoted: msg }).catch(() => {});
     }
   }
 }
 
 /**
- * OpenRouter Vision Handler for Incoming Customer Images
+ * Groq Vision Handler for Incoming Customer Images
  */
-async function handleOpenRouterVisionResponse(sock, msg, imageMessage, promptText, jid) {
+async function handleGroqVisionResponse(sock, msg, imageMessage, promptText, jid) {
   try {
     await sock.presenceSubscribe(jid);
     await sock.sendPresenceUpdate('composing', jid);
@@ -1670,7 +1650,7 @@ async function handleOpenRouterVisionResponse(sock, msg, imageMessage, promptTex
       personalPrompt ? "The user's personal preferences are subordinate to these rules and safety requirements:\n" + personalPrompt : ""
     ].filter(Boolean).join("\n\n");
     
-    const responseText = await callOpenRouterVision(systemPrompt, base64Image, promptText);
+    const responseText = await callGroqVision(systemPrompt, base64Image, promptText);
 
     await new Promise(resolve => setTimeout(resolve, 2000));
     await sock.sendPresenceUpdate('paused', jid);
@@ -1682,7 +1662,7 @@ async function handleOpenRouterVisionResponse(sock, msg, imageMessage, promptTex
     console.error("[AI Vision] Image response failed:", err?.message || err);
     await sock.sendPresenceUpdate('paused', jid).catch(() => {});
     const detail = /AI providers are not configured/i.test(String(err?.message || ""))
-      ? "Image analysis is not configured yet. The bot administrator needs to add XKIRO_API_KEY in Render."
+      ? "Image analysis is not configured yet. The bot administrator needs to add GROQ_API_KEY in Render."
       : "WhatsApp did not provide the image media key. Please resend the image as a normal photo.";
     await sock.sendMessage(jid, { text: "❌ " + detail }, { quoted: msg });
   }
