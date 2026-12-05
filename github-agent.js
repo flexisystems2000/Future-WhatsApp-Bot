@@ -292,7 +292,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
 }
 
 export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUserId}) {
-  const command=String(text || "").trim();
+  if (!/^\.github\s+publish(?:\s|$)/i.test(command)) return false;
   if (!/^\\.github\\s+publish(?:\\s|$)/i.test(command)) return false;
   if (jid.endsWith("@g.us")) {
     await sock.sendMessage(jid,{text:"🔒 Publishing GitHub changes is private. Please DM me."},{quoted:msg});
@@ -318,7 +318,7 @@ export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUs
       await sock.sendMessage(jid,{text:"Your sandbox repository has no changes to publish."},{quoted:msg});
       return true;
     }
-    const confirm=/^\\.github\\s+publish\\s+confirm$/i.test(command);
+    const confirm=/^\.github\s+publish\s+confirm$/i.test(command);
     const pendingKey="github_publish_confirmation:"+ownerUserId;
     if (!confirm) {
       const diff=await sandbox.runCommand({cmd:"git",args:["diff","--stat"],cwd:repoPath});
@@ -333,12 +333,12 @@ export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUs
         "Repository: "+state.repository,
         "Changed files:",
         statusText.slice(0,1400),
-        diffText ? "\\nChange summary:\\n"+diffText.slice(0,1000) : "",
+        diffText ? "\nChange summary:\n"+diffText.slice(0,1000) : "",
         "",
         "Nothing has been pushed yet. Review the changes in your sandbox, then send:",
         ".github publish confirm",
         "This confirmation expires in 10 minutes."
-      ].filter(Boolean).join("\\n")},{quoted:msg});
+      ].filter(Boolean).join("\n")},{quoted:msg});
       return true;
     }
     const pendingResult=await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1",[pendingKey]);
@@ -360,7 +360,7 @@ export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUs
     const push=await sandbox.runCommand({cmd:"git",args:["push","-u","origin",branch],cwd:repoPath,env,timeoutMs:120000});
     if(push.exitCode!==0) throw new Error("GitHub push failed: "+clip(await push.stderr(),600));
     await pool.query("DELETE FROM bot_settings WHERE setting_key=$1",[pendingKey]);
-    await sock.sendMessage(jid,{text:"✅ Changes pushed to GitHub.\\nRepository: "+state.repository+"\\nBranch: "+branch+"\\n\\nYou can now ask me to open a pull request from this branch."},{quoted:msg});
+    await sock.sendMessage(jid,{text:"✅ Changes pushed to GitHub.\nRepository: "+state.repository+"\nBranch: "+branch+"\n\nYou can now ask me to open a pull request from this branch."},{quoted:msg});
     return true;
   } catch(error) {
     console.error("[GitHub Agent] Publish failed:",error?.message || error);
