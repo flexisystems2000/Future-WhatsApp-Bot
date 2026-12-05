@@ -156,6 +156,32 @@ const state = {
 const chatHistories = new Map();
 const MAX_HISTORY_LENGTH = 10;
 
+async function persistChatHistory(jid, history) {
+  await pool.query(
+    `INSERT INTO bot_chat_histories (jid, history) VALUES ($1, $2::jsonb)
+     ON CONFLICT (jid) DO UPDATE SET history = EXCLUDED.history, updated_at = NOW()`,
+    [jid, JSON.stringify(history)]
+  );
+}
+
+async function loadRuntimeSettings() {
+  const result = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key = 'runtime'");
+  const saved = result.rows[0]?.setting_value;
+  if (saved && typeof saved === "object") {
+    if (typeof saved.isAway === "boolean") state.isAway = saved.isAway;
+    if (Array.isArray(saved.mutedChats)) state.mutedChats = new Set(saved.mutedChats);
+  }
+}
+
+async function saveRuntimeSettings() {
+  const value = { isAway: state.isAway, mutedChats: [...state.mutedChats] };
+  await pool.query(
+    `INSERT INTO bot_settings (setting_key, setting_value) VALUES ('runtime', $1::jsonb)
+     ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()`,
+    [JSON.stringify(value)]
+  );
+}
+
 // Cache recent raw WhatsApp messages so .inspect can examine original message
 // keys, including alternate IDs when Baileys exposes them.
 const recentMessagesById = new Map();
@@ -377,7 +403,8 @@ async function callOpenRouterChatWithHistory(systemPrompt, jid, userText) {
   }
 
   if (!chatHistories.has(jid)) {
-    chatHistories.set(jid, []);
+    const saved = await pool.query("SELECT history FROM bot_chat_histories WHERE jid = $1", [jid]);
+    chatHistories.set(jid, saved.rows[0]?.history || []);
   }
   const history = chatHistories.get(jid);
 
@@ -386,6 +413,7 @@ async function callOpenRouterChatWithHistory(systemPrompt, jid, userText) {
   if (history.length > MAX_HISTORY_LENGTH) {
     history.splice(0, history.length - MAX_HISTORY_LENGTH);
   }
+  await persistChatHistory(jid, history);
 
   let lastError = null;
   for (let i = 0; i < apiKeys.length; i++) {
@@ -410,6 +438,7 @@ async function callOpenRouterChatWithHistory(systemPrompt, jid, userText) {
 
       const replyContent = completion.choices[0]?.message?.content || "No response generated.";
       history.push({ role: "assistant", content: replyContent });
+      await persistChatHistory(jid, history);
 
       return replyContent;
     } catch (err) {
@@ -525,6 +554,7 @@ async function archiveMediaWithAutoInstruction(imageMessage, captionText) {
 
 // --- Baileys Bot Logic ---
 async function startBot() {
+  await loadRuntimeSettings();
   const { state: authState, saveCreds } = await initPostgresAuthState("default");
 
   sock = makeWASocket({
@@ -648,6 +678,7 @@ async function startBot() {
         if (now - lastActiveTime > INACTIVITY_TIMEOUT) {
           state.activeConversations.delete(jid);
           chatHistories.delete(jid);
+          await pool.query("DELETE FROM bot_chat_histories WHERE jid = $1", [jid]);
         }
       }
 
@@ -752,24 +783,28 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
 
   if (action === "SET_AWAY_ON") {
     state.isAway = true;
+    await saveRuntimeSettings();
     await sock.sendMessage(jid, { text: "🌙 Away mode activated." }, { quoted: msg });
     return true;
   }
 
   if (action === "SET_AWAY_OFF") {
     state.isAway = false;
+    await saveRuntimeSettings();
     await sock.sendMessage(jid, { text: "☀️ Away mode deactivated." }, { quoted: msg });
     return true;
   }
 
   if (action === "MUTE_CHAT") {
     state.mutedChats.add(jid);
+    await saveRuntimeSettings();
     await sock.sendMessage(jid, { text: "🔇 Chat muted." }, { quoted: msg });
     return true;
   }
 
   if (action === "UNMUTE_CHAT") {
     state.mutedChats.delete(jid);
+    await saveRuntimeSettings();
     await sock.sendMessage(jid, { text: "🔊 Chat unmuted." }, { quoted: msg });
     return true;
   }
