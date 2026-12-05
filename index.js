@@ -213,7 +213,6 @@ function isBotMentioned(sock, msg, text = "") {
   return mentionMatchesBot || mentionsFuture;
 }
 
-// 1. Multi-API Key setup for OpenRouter rotation
 // AI routing: Groq handles fast everyday text; xKiro is the reasoning/vision fallback.
 const groqApiKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(k => k.trim()).filter(Boolean);
 const xkiroApiKey = (process.env.XKIRO_API_KEY || "").trim();
@@ -713,7 +712,17 @@ async function extractAndLearnFact(messageText) {
 // --- Background Auto-Archiving from Images via OpenRouter Vision ---
 async function archiveMediaWithAutoInstruction(imageMessage, captionText) {
   try {
-    if (!imageMessage?.mediaKey || !Buffer.from(imageMessage.mediaKey).length) throw new Error("WhatsApp did not provide a usable image media key.");
+    if (!imageMessage?.mediaKey || !Buffer.from(imageMessage.mediaKey).length) {
+      console.warn("[WhatsApp Media] Image received without a media key:", JSON.stringify({
+        hasMediaKey: Boolean(imageMessage?.mediaKey),
+        mediaKeyLength: imageMessage?.mediaKey ? Buffer.from(imageMessage.mediaKey).length : 0,
+        hasUrl: Boolean(imageMessage?.url),
+        hasDirectPath: Boolean(imageMessage?.directPath),
+        mimetype: imageMessage?.mimetype || null,
+        fileLength: imageMessage?.fileLength || null
+      }));
+      throw new Error("WhatsApp image arrived without a media key.");
+    }
     const stream = await downloadContentFromMessage(imageMessage, "image");
     let buffer = Buffer.from([]);
     for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
@@ -1515,7 +1524,7 @@ async function handleAdminCommands(sock, msg, text, jid) {
 }
 
 /**
- * OpenRouter Gemini Text Response with Conversational History, Smart Puter AI Generation & Media Vault Dispatch
+ * Groq-first text response with xKiro reasoning fallback, plus Puter image generation and media vault dispatch.
  */
 async function handleAIResponse(sock, msg, text, jid) {
   try {
@@ -1635,7 +1644,17 @@ async function handleOpenRouterVisionResponse(sock, msg, imageMessage, promptTex
     await sock.presenceSubscribe(jid);
     await sock.sendPresenceUpdate('composing', jid);
 
-    if (!imageMessage?.mediaKey || !Buffer.from(imageMessage.mediaKey).length) throw new Error("WhatsApp did not provide a usable image media key.");
+    if (!imageMessage?.mediaKey || !Buffer.from(imageMessage.mediaKey).length) {
+      console.warn("[WhatsApp Media] Image received without a media key:", JSON.stringify({
+        hasMediaKey: Boolean(imageMessage?.mediaKey),
+        mediaKeyLength: imageMessage?.mediaKey ? Buffer.from(imageMessage.mediaKey).length : 0,
+        hasUrl: Boolean(imageMessage?.url),
+        hasDirectPath: Boolean(imageMessage?.directPath),
+        mimetype: imageMessage?.mimetype || null,
+        fileLength: imageMessage?.fileLength || null
+      }));
+      throw new Error("WhatsApp image arrived without a media key.");
+    }
     const stream = await downloadContentFromMessage(imageMessage, 'image');
     let buffer = Buffer.from([]);
     for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
