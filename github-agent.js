@@ -223,7 +223,7 @@ async function runModel(apiKeys, messages) {
 
 export function shouldHandleGitHubIntent(text) {
   const value = String(text || "").trim();
-  if (/^\.github\s+ask\b/i.test(value)) return true;
+  if (/^\.github(?:\s|$)/i.test(value)) return /^\.github\s+ask\b/i.test(value);
   return /\b(?:my|this|the)\s+(?:github\s+)?(?:repo|repository|codebase)\b.*\b(?:inspect|check|read|fix|update|change|search|test|build|review|create)\b/i.test(value) ||
     /\b(?:github|repository|repo)\b.*\b(?:connect|list|inspect|check|read|fix|update|change|search|test|build|review|create|pull request|workflow)\b/i.test(value) ||
     /\b(?:fix|inspect|review|search|test|build)\s+(?:my\s+)?(?:github\s+)?(?:repo|repository|codebase)\b/i.test(value);
