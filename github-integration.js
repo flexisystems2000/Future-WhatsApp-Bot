@@ -23,6 +23,13 @@ function decryptToken(payload) {
   return Buffer.concat([decipher.update(Buffer.from(data, "base64")), decipher.final()]).toString("utf8");
 }
 
+export async function getGitHubAccessToken(pool, ownerUserId) {
+  if (!ownerUserId) throw new Error("Your WhatsApp account could not be identified.");
+  const connection = await getConnection(pool, ownerUserId);
+  if (!connection?.encryptedToken) throw new Error("Connect GitHub first with .github connect.");
+  return decryptToken(connection.encryptedToken);
+}
+
 function getRedirectUri() {
   return process.env.GITHUB_REDIRECT_URI ||
     (process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || "https://future-whatsapp-bot.onrender.com") + "/github/callback";
