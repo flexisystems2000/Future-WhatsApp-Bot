@@ -746,23 +746,36 @@ async function startBot() {
       if (isFromMe) {
         const hasImage = msg.message?.imageMessage;
 
-        // Exact dot-commands fallback
-        if (text.startsWith(".")) {
+        // Handle owner dot-commands locally; never send them to the AI parser.
+        // Exact .menu/.help gets a fast path independent of OpenRouter.
+        const trimmedCommandText = text.trim();
+        if (trimmedCommandText.startsWith(".")) {
           if (hasImage) {
-            const savedInstruction = await archiveMediaWithAutoInstruction(hasImage, text);
+            const savedInstruction = await archiveMediaWithAutoInstruction(hasImage, trimmedCommandText);
             if (savedInstruction) {
-              await sock.sendMessage(jid, { text: `✅ *Image Saved to Media Vault!* Instruction:\n"${savedInstruction}"` }, { quoted: msg });
+              await sock.sendMessage(jid, { text: `✅ *Image Saved to Media Vault!* Instruction:
+"${savedInstruction}"` }, { quoted: msg });
             }
             continue;
           }
 
-          const handledPublic = await handlePublicCommands(sock, msg, text, jid, isFromMe);
+          const commandToken = trimmedCommandText.split(/\\s+/, 1)[0].toLowerCase();
+          if (commandToken === ".menu" || commandToken === ".help") {
+            console.log(`[Commands] Local menu fast-path messageId=${msg.key?.id || "unknown"}`);
+            await handlePublicCommands(sock, msg, ".menu", jid, true);
+            continue;
+          }
+
+          const handledPublic = await handlePublicCommands(sock, msg, trimmedCommandText, jid, true);
           if (handledPublic) continue;
-          const handledAdmin = await handleAdminCommands(sock, msg, text, jid);
+          const handledAdmin = await handleAdminCommands(sock, msg, trimmedCommandText, jid);
           if (handledAdmin) continue;
+
+          console.log(`[Commands] Unrecognised owner dot-command ignored locally: ${commandToken}`);
+          continue;
         }
 
-        // Natural Language Command Handler for Owner
+        // Natural-language owner requests may use AI; dot-commands above never do.
         if (text && !hasImage) {
           const parsedCommand = await parseNaturalCommand(text);
           if (parsedCommand.action !== "NONE") {
