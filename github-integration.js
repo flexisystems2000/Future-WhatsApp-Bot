@@ -28,6 +28,49 @@ function getRedirectUri() {
     (process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || "https://future-whatsapp-bot.onrender.com") + "/github/callback";
 }
 
+function escapeHtml(value = "") {
+  return String(value).replace(/[&<>"']/g, char => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[char]);
+}
+
+function renderGitHubPage({ success, title, message, username = "" }) {
+  const heading = escapeHtml(title);
+  const description = escapeHtml(message);
+  const account = username
+    ? `<div class="account">@${escapeHtml(username)}</div>`
+    : "";
+  const symbol = success ? "✓" : "!";
+  const accent = success ? "#22c55e" : "#f59e0b";
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#080d18">
+  <title>${heading} · Future WhatsApp Bot</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;min-height:100vh;padding:24px;display:grid;place-items:center;background:#080d18;color:#e5e7eb;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+    .card{width:min(100%,460px);padding:36px 28px;border:1px solid #263247;border-radius:24px;background:#111a2b;box-shadow:0 24px 80px #0008;text-align:center}
+    .brand{font-size:13px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#a7f3d0}
+    .mark{width:64px;height:64px;margin:28px auto 20px;border-radius:50%;display:grid;place-items:center;background:${accent}20;color:${accent};font-size:34px;font-weight:800}
+    h1{margin:0 0 12px;font-size:25px;line-height:1.25;color:#fff}p{margin:0;color:#aab6c8;font-size:15px;line-height:1.7}.account{margin-top:18px;color:#6ee7b7;font-weight:700;font-size:18px}
+    .foot{margin-top:30px;padding-top:18px;border-top:1px solid #263247;color:#748198;font-size:12px}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">Future WhatsApp Bot</div>
+    <div class="mark" aria-hidden="true">${symbol}</div>
+    <h1>${heading}</h1>
+    <p>${description}</p>
+    ${account}
+    <div class="foot">You can safely return to your WhatsApp chat.</div>
+  </main>
+</body>
+</html>`;
+}
+
 async function getConnection(pool, ownerUserId) {
   const result = await pool.query(
     "SELECT setting_value FROM bot_settings WHERE setting_key = $1",
@@ -96,14 +139,13 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
       const reply = [
         "🐙 *CONNECT YOUR GITHUB ACCOUNT*",
         "",
-        "Tap the Connect GitHub button or open this secure link:",
-        url,
+        "Tap the button below to securely connect your GitHub account.",
         "",
-        "This one-time link expires in 10 minutes."
-      ].join("\n");
+        "This one-time button expires in 10 minutes."
+      ].join("\\n");
 
       try {
-        // Flexi-Baileys v0.5.11 builds native WhatsApp URL buttons from nativeFlow.
+        // Keep the OAuth URL inside the native button; never print it as message text.
         await sock.sendMessage(jid, {
           text: reply,
           footer: "Future WhatsApp Bot",
@@ -114,8 +156,8 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
         }, { quoted: msg });
         console.log("[GitHub] Native-flow GitHub URL button sent.");
       } catch (buttonError) {
-        console.error("[GitHub] Native-flow button failed; sending link fallback:", buttonError?.message || buttonError);
-        await sendReply(sock, jid, msg, reply);
+        console.error("[GitHub] Native-flow button failed:", buttonError?.message || buttonError);
+        await sendReply(sock, jid, msg, "❌ I couldn't create the Connect GitHub button. Please send .github connect again in a moment.");
       }
       return true;
     }
