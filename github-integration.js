@@ -1,0 +1,234 @@
+import { randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
+
+const STATE_TTL_MS = 10 * 60 * 1000;
+
+function getEncryptionKey() {
+  const key = Buffer.from(process.env.AUTH_ENCRYPTION_KEY || "", "base64");
+  if (key.length !== 32) throw new Error("GitHub token encryption is not configured.");
+  return key;
+}
+
+function encryptToken(token) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", getEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(token, "utf8"), cipher.final()]);
+  return [iv.toString("base64"), cipher.getAuthTag().toString("base64"), encrypted.toString("base64")].join(".");
+}
+
+function decryptToken(payload) {
+  const [iv, tag, data] = String(payload || "").split(".");
+  if (!iv || !tag || !data) throw new Error("Saved GitHub connection is invalid.");
+  const decipher = createDecipheriv("aes-256-gcm", getEncryptionKey(), Buffer.from(iv, "base64"));
+  decipher.setAuthTag(Buffer.from(tag, "base64"));
+  return Buffer.concat([decipher.update(Buffer.from(data, "base64")), decipher.final()]).toString("utf8");
+}
+
+function getRedirectUri() {
+  return process.env.GITHUB_REDIRECT_URI ||
+    (process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || "https://future-whatsapp-bot.onrender.com") + "/github/callback";
+}
+
+async function getConnection(pool, ownerUserId) {
+  const result = await pool.query(
+    "SELECT setting_value FROM bot_settings WHERE setting_key = $1",
+    ["github_connection:" + ownerUserId]
+  );
+  const value = result.rows[0]?.setting_value;
+  return value && typeof value === "object" ? value : null;
+}
+
+async function sendReply(sock, jid, msg, message) {
+  await sock.sendMessage(jid, { text: message }, { quoted: msg });
+}
+
+export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUserId }) {
+  const trimmed = String(text || "").trim();
+  if (!/^\.github(?:\s|$)/i.test(trimmed)) return false;
+
+  if (jid.endsWith("@g.us")) {
+    await sendReply(sock, jid, msg, "🔒 GitHub connections are private. Please DM me to manage your GitHub account.");
+    return true;
+  }
+  if (!ownerUserId) {
+    await sendReply(sock, jid, msg, "I couldn't identify your WhatsApp account safely.");
+    return true;
+  }
+
+  const args = trimmed.replace(/^\.github\s*/i, "").trim();
+  const [subcommand = "help"] = args.split(/\s+/);
+  const action = subcommand.toLowerCase();
+
+  try {
+    if (action === "help" || action === "menu") {
+      await sendReply(sock, jid, msg, [
+        "🐙 GITHUB CONNECTION",
+        "",
+        ".github connect — Connect your GitHub account",
+        ".github status — Check your connection",
+        ".github repos — List your repositories",
+        ".github disconnect — Remove your saved connection",
+        "",
+        "Your GitHub account is private to your WhatsApp account."
+      ].join("\n"));
+      return true;
+    }
+
+    if (action === "connect") {
+      const clientId = process.env.GITHUB_CLIENT_ID;
+      const clientSecret = process.env.GITHUB_CLIENT_SECRET;
+      if (!clientId || !clientSecret) throw new Error("GitHub OAuth credentials are missing from the bot environment.");
+
+      const state = randomBytes(32).toString("hex");
+      const stateKey = "github_oauth_state:" + state;
+      const stateValue = { ownerUserId, expiresAt: Date.now() + STATE_TTL_MS };
+      await pool.query(
+        "INSERT INTO bot_settings (setting_key, setting_value) VALUES ($1, $2::jsonb)",
+        [stateKey, JSON.stringify(stateValue)]
+      );
+
+      const params = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: getRedirectUri(),
+        scope: "repo read:user",
+        state
+      });
+      const url = "https://github.com/login/oauth/authorize?" + params.toString();
+      await sendReply(sock, jid, msg, [
+        "🐙 CONNECT YOUR GITHUB ACCOUNT",
+        "",
+        "Open this secure GitHub authorisation link:",
+        url,
+        "",
+        "The link expires in 10 minutes. Approve access only if the GitHub page shows the expected Future WhatsApp Bot application."
+      ].join("\n"));
+      return true;
+    }
+
+    if (action === "status") {
+      const connection = await getConnection(pool, ownerUserId);
+      await sendReply(sock, jid, msg, connection
+        ? "✅ GitHub is connected as @" + connection.username + ".\nUse .github repos to view your repositories."
+        : "GitHub is not connected yet. Send .github connect to begin.");
+      return true;
+    }
+
+    if (action === "repos") {
+      const connection = await getConnection(pool, ownerUserId);
+      if (!connection?.encryptedToken) {
+        await sendReply(sock, jid, msg, "Connect GitHub first with .github connect.");
+        return true;
+      }
+
+      const token = decryptToken(connection.encryptedToken);
+      const response = await fetch("https://api.github.com/user/repos?per_page=15&sort=updated&visibility=all", {
+        headers: {
+          Authorization: "Bearer " + token,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "Future-WhatsApp-Bot"
+        }
+      });
+      if (!response.ok) {
+        if (response.status === 401) {
+          await pool.query("DELETE FROM bot_settings WHERE setting_key = $1", ["github_connection:" + ownerUserId]);
+          await sendReply(sock, jid, msg, "Your GitHub authorisation has expired or been revoked. Please connect again with .github connect.");
+          return true;
+        }
+        throw new Error("GitHub could not list repositories (HTTP " + response.status + ").");
+      }
+      const repositories = await response.json();
+      if (!repositories.length) {
+        await sendReply(sock, jid, msg, "No repositories were found for @" + connection.username + ".");
+        return true;
+      }
+      const lines = repositories.map((repo, index) =>
+        (index + 1) + ". " + repo.full_name + (repo.private ? " 🔒 Private" : " 🌍 Public")
+      );
+      await sendReply(sock, jid, msg, "🐙 YOUR GITHUB REPOSITORIES\n\n" + lines.join("\n") + "\n\nShowing your 15 most recently updated repositories.");
+      return true;
+    }
+
+    if (action === "disconnect") {
+      await pool.query("DELETE FROM bot_settings WHERE setting_key = $1", ["github_connection:" + ownerUserId]);
+      await sendReply(sock, jid, msg, "🔌 Your GitHub connection has been removed from Future WhatsApp Bot.");
+      return true;
+    }
+
+    await sendReply(sock, jid, msg, "Unknown GitHub command. Send .github help to see the available commands.");
+    return true;
+  } catch (error) {
+    console.error("[GitHub] Command failed:", error?.message || error);
+    await sendReply(sock, jid, msg, "❌ GitHub error: " + String(error?.message || error).slice(0, 300));
+    return true;
+  }
+}
+
+export async function handleGitHubCallback({ pool, req, res, sock }) {
+  const state = String(req.query.state || "");
+  const code = String(req.query.code || "");
+  const oauthError = String(req.query.error_description || req.query.error || "");
+
+  if (oauthError) return res.status(400).send("GitHub authorisation was cancelled or denied. You can close this page.");
+  if (!/^[a-f0-9]{64}$/.test(state) || !code) {
+    return res.status(400).send("Invalid or incomplete GitHub authorisation callback. You can close this page.");
+  }
+
+  try {
+    // Consume state once, before exchanging the code, to prevent callback replay.
+    const stateResult = await pool.query(
+      "DELETE FROM bot_settings WHERE setting_key = $1 RETURNING setting_value",
+      ["github_oauth_state:" + state]
+    );
+    const stateValue = stateResult.rows[0]?.setting_value;
+    if (!stateValue || !stateValue.ownerUserId || Number(stateValue.expiresAt) < Date.now()) {
+      return res.status(400).send("This GitHub authorisation link has expired or has already been used. Return to WhatsApp and try .github connect again.");
+    }
+
+    const clientId = process.env.GITHUB_CLIENT_ID;
+    const clientSecret = process.env.GITHUB_CLIENT_SECRET;
+    if (!clientId || !clientSecret) throw new Error("GitHub OAuth credentials are missing.");
+
+    const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "Future-WhatsApp-Bot" },
+      body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code })
+    });
+    const tokenData = await tokenResponse.json();
+    if (!tokenResponse.ok || tokenData.error || !tokenData.access_token) {
+      throw new Error("GitHub did not grant an access token. Please restart the connection from WhatsApp.");
+    }
+
+    const profileResponse = await fetch("https://api.github.com/user", {
+      headers: {
+        Authorization: "Bearer " + tokenData.access_token,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "Future-WhatsApp-Bot"
+      }
+    });
+    if (!profileResponse.ok) throw new Error("GitHub could not verify the connected account.");
+    const profile = await profileResponse.json();
+
+    const connection = {
+      username: profile.login,
+      githubUserId: profile.id,
+      encryptedToken: encryptToken(tokenData.access_token),
+      connectedAt: new Date().toISOString()
+    };
+    await pool.query(
+      "INSERT INTO bot_settings (setting_key, setting_value) VALUES ($1, $2::jsonb) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()",
+      ["github_connection:" + stateValue.ownerUserId, JSON.stringify(connection)]
+    );
+
+    if (sock) {
+      await sock.sendMessage(stateValue.ownerUserId, {
+        text: "✅ GitHub successfully connected as @" + profile.login + ".\n\nTry .github repos to see your repositories."
+      }).catch(error => console.error("[GitHub] WhatsApp confirmation failed:", error?.message || error));
+    }
+
+    return res.status(200).send("<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>GitHub connected</title></head><body style=\"font-family:system-ui;max-width:560px;margin:12vh auto;padding:24px;color:#17202a\"><h2>GitHub connected successfully</h2><p>You can close this page and return to WhatsApp. Future WhatsApp Bot has confirmed the connection in your chat.</p></body></html>");
+  } catch (error) {
+    console.error("[GitHub] OAuth callback failed:", error?.message || error);
+    return res.status(500).send("GitHub connection could not be completed. Return to WhatsApp and try .github connect again.");
+  }
+}
