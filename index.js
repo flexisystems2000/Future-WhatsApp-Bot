@@ -834,8 +834,13 @@ async function startBot() {
 
           const commandToken = trimmedCommandText.split(/\s+/, 1)[0].toLowerCase();
           if (commandToken === ".prompt") {
-            if (isSelfChat) await handlePromptCommand(sock, msg, trimmedCommandText, jid);
-            else console.log("[Commands] .prompt is restricted to the owner's self-chat.");
+            console.log("[Commands] Owner-authenticated .prompt command received.");
+            try {
+              await handlePromptCommand(sock, msg, trimmedCommandText, jid);
+            } catch (error) {
+              console.error("[Commands] Owner .prompt handler failed:", error);
+              await sock.sendMessage(jid, { text: "❌ The .prompt command failed while accessing its settings. Please try again." }, { quoted: msg }).catch(() => {});
+            }
             continue;
           }
 
