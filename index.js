@@ -4,6 +4,7 @@ import { init as initPuter } from "@heyputer/puter.js/src/init.cjs";
 import express from "express";
 import pino from "pino";
 import { Pool } from "pg";
+import { initializeDeveloperWorkspaces, handleDeveloperCommand } from "./developer-workspaces.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 const app = express();
@@ -815,6 +816,24 @@ async function startBot() {
       }
 
 
+      // Developer workspaces are private per-user commands and must bypass chat filters.
+      if (text && /^\.dev(?:\s|$)/i.test(text.trim())) {
+        try {
+          await handleDeveloperCommand({
+            pool,
+            sock,
+            msg,
+            text,
+            jid,
+            ownerUserId: getPromptUserId(msg, jid)
+          });
+        } catch (error) {
+          console.error("[Developer Workspace] Dispatch failed:", error);
+          await sock.sendMessage(jid, { text: "❌ Developer workspace command failed. Please try again." }, { quoted: msg }).catch(() => {});
+        }
+        continue;
+      }
+
       // 2. OWNER ACTIONS & NATURAL LANGUAGE COMMAND PROCESSING
       if (isFromMe) {
         const hasImage = messageContent?.imageMessage;
@@ -1119,6 +1138,7 @@ async function handlePublicCommands(sock, msg, text, jid, isFromMe) {
 ▫️ \`.imagine [prompt]\` - Generate image via Puter AI
 ▫️ \`.unmute\` - Unmute bot in this chat
 ▫️ \`.prompt [instructions]\` - Personalise your AI
+▫️ `.dev help` - Private developer workspace
 ▫️ \`.menu\` - Display available commands`;
 
     if (isFromMe) {
@@ -1545,6 +1565,6 @@ async function handleOpenRouterVisionResponse(sock, msg, imageMessage, promptTex
 // Start Express Server & Bot Socket
 app.listen(PORT, async () => {
   console.log(`🚀 Web Dashboard running on port ${PORT}`);
-  try { await pool.query("SELECT 1"); console.log("✅ PostgreSQL persistence connected."); await startBot(); }
+  try { await pool.query("SELECT 1"); console.log("✅ PostgreSQL persistence connected."); await initializeDeveloperWorkspaces(pool); console.log("✅ Developer workspace metadata table ready."); await startBot(); }
   catch (error) { console.error("❌ Startup failed; database-backed storage is required:", error); process.exit(1); }
 });
