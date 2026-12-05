@@ -1,4 +1,4 @@
-import makeWASocket, { initAuthCreds, proto, DisconnectReason, downloadContentFromMessage } from "@musteqeem/baileys";
+import makeWASocket, { initAuthCreds, proto, DisconnectReason, downloadContentFromMessage } from "@flexisystems/baileys";
 import OpenAI from "openai";
 import { init as initPuter } from "@heyputer/puter.js/src/init.cjs";
 import express from "express";
