@@ -877,7 +877,7 @@ async function startBot() {
       }
 
       // Publishing is a separate, explicit two-step confirmation.
-      if (text && /^\.github\\s+publish(?:\\s|$)/i.test(text.trim())) {
+      if (text && /^\.github\s+publish(?:\s|$)/i.test(text.trim())) {
         try {
           await handleGitHubPublishCommand({
             pool,
