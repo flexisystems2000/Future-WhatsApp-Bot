@@ -214,8 +214,63 @@ function isBotMentioned(sock, msg, text = "") {
 }
 
 // 1. Multi-API Key setup for OpenRouter rotation
-const apiKeys = (process.env.OPENROUTER_API_KEYS || process.env.OPENROUTER_API_KEY || "").split(",").map(k => k.trim()).filter(Boolean);
-let currentKeyIndex = 0;
+// AI routing: Groq handles fast everyday text; xKiro is the reasoning/vision fallback.
+const groqApiKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(k => k.trim()).filter(Boolean);
+const xkiroApiKey = (process.env.XKIRO_API_KEY || "").trim();
+const GROQ_CHAT_MODEL = process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-20b";
+const XKIRO_CHAT_MODEL = process.env.XKIRO_CHAT_MODEL || "cohere/command-a-reasoning";
+const XKIRO_VISION_MODEL = process.env.XKIRO_VISION_MODEL || "cohere/command-a-vision";
+let currentGroqKeyIndex = 0;
+
+function makeAIClient(provider, apiKey) {
+  return new OpenAI({
+    apiKey,
+    baseURL: provider === "groq" ? "https://api.groq.com/openai/v1" : "https://api.xkiro.com/v1"
+  });
+}
+
+async function createAICompletion(messages, { vision = false, maxTokens = 500, temperature = 0.7 } = {}) {
+  const providers = [];
+  if (!vision) {
+    for (let i = 0; i < groqApiKeys.length; i++) {
+      const index = (currentGroqKeyIndex + i) % groqApiKeys.length;
+      providers.push({ name: "Groq", type: "groq", key: groqApiKeys[index], index, model: GROQ_CHAT_MODEL });
+    }
+  }
+  if (xkiroApiKey) {
+    providers.push({
+      name: "xKiro",
+      type: "xkiro",
+      key: xkiroApiKey,
+      model: vision ? XKIRO_VISION_MODEL : XKIRO_CHAT_MODEL
+    });
+  }
+  if (!providers.length) {
+    throw new Error("AI providers are not configured. Add GROQ_API_KEY and XKIRO_API_KEY to Render.");
+  }
+
+  let lastError;
+  for (const provider of providers) {
+    try {
+      const client = makeAIClient(provider.type, provider.key);
+      const completion = await client.chat.completions.create({
+        model: provider.model,
+        messages,
+        temperature,
+        max_tokens: maxTokens
+      });
+      if (provider.type === "groq" && groqApiKeys.length) {
+        currentGroqKeyIndex = (provider.index + 1) % groqApiKeys.length;
+      }
+      console.log(`[AI] Request completed via ${provider.name} (${provider.model}).`);
+      return completion;
+    } catch (error) {
+      lastError = error;
+      console.error(`[AI] ${provider.name} request failed (${provider.model}):`, error?.message || error);
+    }
+  }
+  throw lastError || new Error("All configured AI providers failed.");
+}
 
 // 2. Initialize Puter for Image Generation
 const puter = initPuter(process.env.PUTER_AUTH_TOKEN);
@@ -514,62 +569,28 @@ app.post("/api/pair", async (req, res) => {
 
 // --- OpenRouter Vision & Text Handlers with Key Rotation ---
 async function callOpenRouterVision(systemPrompt, base64Image, userText) {
-  if (apiKeys.length === 0) {
-    throw new Error("No OpenRouter API keys found in OPENROUTER_API_KEYS environment variable!");
-  }
-
-  let lastError = null;
-  for (let i = 0; i < apiKeys.length; i++) {
-    const apiKey = apiKeys[currentKeyIndex];
-    try {
-      const openrouter = new OpenAI({
-        apiKey: apiKey,
-        baseURL: "https://openrouter.ai/api/v1"
-      });
-
-      const messages = [
-        { role: "system", content: systemPrompt },
-        {
-          role: "user",
-          content: [
-            { type: "text", text: userText },
-            { type: "image_url", image_url: { url: `data:image/jpeg;base64,${base64Image}` } }
-          ]
-        }
-      ];
-
-      const completion = await openrouter.chat.completions.create({
-        model: "google/gemini-2.5-flash",
-        messages: messages,
-        temperature: 0.7,
-        max_tokens: 500
-      });
-
-      return completion.choices[0]?.message?.content || "No response generated.";
-    } catch (err) {
-      console.warn(`⚠️ OpenRouter Vision API Key index ${currentKeyIndex} failed: ${err.message}. Rotating key...`);
-      lastError = err;
-      currentKeyIndex = (currentKeyIndex + 1) % apiKeys.length;
+  const messages = [
+    { role: "system", content: systemPrompt },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: userText },
+        { type: "image_url", image_url: { url: `data:image/jpeg;base64,${base64Image}` } }
+      ]
     }
-  }
-  throw lastError || new Error("All OpenRouter API keys failed for vision.");
+  ];
+  const completion = await createAICompletion(messages, { vision: true, maxTokens: 700 });
+  return completion.choices[0]?.message?.content || "No response generated.";
 }
 
 async function callOpenRouterChatWithHistory(systemPrompt, jid, userText) {
-  if (apiKeys.length === 0) {
-    throw new Error("No OpenRouter API keys found in OPENROUTER_API_KEYS environment variable!");
-  }
-
   if (!chatHistories.has(jid)) {
     const saved = await pool.query("SELECT history FROM bot_chat_histories WHERE jid = $1", [jid]);
     chatHistories.set(jid, saved.rows[0]?.history || []);
   }
   const history = chatHistories.get(jid);
-
   history.push({ role: "user", content: userText });
 
-  // Keep a rolling, per-chat summary in Neon while sending only recent turns
-  // to the model. This prevents long conversations from exhausting prompt limits.
   const summaryKey = "conversation_summary:" + jid;
   const summaryResult = await pool.query(
     "SELECT setting_value FROM bot_settings WHERE setting_key = $1",
@@ -588,41 +609,24 @@ async function callOpenRouterChatWithHistory(systemPrompt, jid, userText) {
   }
   await persistChatHistory(jid, history);
 
-  let lastError = null;
-  for (let i = 0; i < apiKeys.length; i++) {
-    const apiKey = apiKeys[currentKeyIndex];
-    try {
-      const openrouter = new OpenAI({
-        apiKey: apiKey,
-        baseURL: "https://openrouter.ai/api/v1"
-      });
-
-      const messagesPayload = buildContextMessages({
-        systemPrompt,
-        conversationSummary,
-        history,
-        maxChars: Number(process.env.AI_CONTEXT_MAX_CHARS) || 24000
-      });
-
-      const completion = await openrouter.chat.completions.create({
-        model: "google/gemini-2.5-flash",
-        messages: messagesPayload,
-        temperature: 0.7,
-        max_tokens: 500
-      });
-
-      const replyContent = completion.choices[0]?.message?.content || "No response generated.";
-      history.push({ role: "assistant", content: replyContent });
-      await persistChatHistory(jid, history);
-
-      return replyContent;
-    } catch (err) {
-      console.warn(`⚠️ OpenRouter API Key index ${currentKeyIndex} failed: ${err.message}. Rotating key...`);
-      lastError = err;
-      currentKeyIndex = (currentKeyIndex + 1) % apiKeys.length;
-    }
+  const messagesPayload = buildContextMessages({
+    systemPrompt,
+    conversationSummary,
+    history,
+    maxChars: Number(process.env.AI_CONTEXT_MAX_CHARS) || 24000
+  });
+  try {
+    const completion = await createAICompletion(messagesPayload, { maxTokens: 700 });
+    const replyContent = completion.choices[0]?.message?.content || "No response generated.";
+    history.push({ role: "assistant", content: replyContent });
+    await persistChatHistory(jid, history);
+    return replyContent;
+  } catch (error) {
+    // Remove the unanswered user turn so retries do not duplicate it in conversation history.
+    if (history.at(-1)?.role === "user" && history.at(-1)?.content === userText) history.pop();
+    await persistChatHistory(jid, history);
+    throw error;
   }
-  throw lastError || new Error("All OpenRouter API keys failed.");
 }
 
 async function callOpenRouterGemini(systemPrompt, userText) {
@@ -709,6 +713,7 @@ async function extractAndLearnFact(messageText) {
 // --- Background Auto-Archiving from Images via OpenRouter Vision ---
 async function archiveMediaWithAutoInstruction(imageMessage, captionText) {
   try {
+    if (!imageMessage?.mediaKey || !Buffer.from(imageMessage.mediaKey).length) throw new Error("WhatsApp did not provide a usable image media key.");
     const stream = await downloadContentFromMessage(imageMessage, "image");
     let buffer = Buffer.from([]);
     for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
@@ -867,8 +872,7 @@ async function startBot() {
             text,
             jid,
             ownerUserId: getPromptUserId(msg, jid),
-            apiKeys
-          });
+            });
         } catch (error) {
           console.error("[GitHub Agent] Dispatch failed:", error?.message || error);
           await sock.sendMessage(jid, { text: "❌ GitHub assistant failed. Please try again." }, { quoted: msg }).catch(() => {});
@@ -1255,7 +1259,7 @@ async function handlePublicCommands(sock, msg, text, jid, isFromMe) {
     }
 
     menuText += `\n\n🌟 *Core Engines:*
-▫️ *Text & Vision:* Google Gemini via OpenRouter
+▫️ *Text:* Groq with xKiro reasoning fallback\n▫️ *Vision:* xKiro
 ▫️ *Images:* Puter AI Engine`;
 
     await sock.sendMessage(jid, { text: menuText }, { quoted: msg });
@@ -1631,6 +1635,7 @@ async function handleOpenRouterVisionResponse(sock, msg, imageMessage, promptTex
     await sock.presenceSubscribe(jid);
     await sock.sendPresenceUpdate('composing', jid);
 
+    if (!imageMessage?.mediaKey || !Buffer.from(imageMessage.mediaKey).length) throw new Error("WhatsApp did not provide a usable image media key.");
     const stream = await downloadContentFromMessage(imageMessage, 'image');
     let buffer = Buffer.from([]);
     for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
