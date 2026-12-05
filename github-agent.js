@@ -5,10 +5,8 @@ import { getDeveloperSandbox } from "./developer-workspaces.js";
 
 const MAX_TOOL_ROUNDS = 5;
 const MAX_TOOL_OUTPUT = 2200;
-const XKIRO_AGENT_MODEL = process.env.XKIRO_AGENT_MODEL || "cohere/command-a-reasoning";
-const GROQ_AGENT_MODEL = process.env.GROQ_AGENT_MODEL || "openai/gpt-oss-120b";
+const GROQ_AGENT_MODEL = process.env.GROQ_REASONING_MODEL || process.env.GROQ_AGENT_MODEL || "openai/gpt-oss-120b";
 const groqAgentKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(key => key.trim()).filter(Boolean);
-const xkiroAgentKey = (process.env.XKIRO_API_KEY || "").trim();
 
 function clip(value, max = MAX_TOOL_OUTPUT) {
   const text = String(value ?? "");
@@ -204,33 +202,25 @@ const toolDefinitions = [
 ];
 
 async function runModel(messages) {
-  const providers = [];
-  if (xkiroAgentKey) providers.push({
-    name: "xKiro", apiKey: xkiroAgentKey,
-    baseURL: "https://api.xkiro.com/v1", model: XKIRO_AGENT_MODEL
-  });
-  for (const apiKey of groqAgentKeys) providers.push({
-    name: "Groq", apiKey,
-    baseURL: "https://api.groq.com/openai/v1", model: GROQ_AGENT_MODEL
-  });
-  if (!providers.length) throw new Error("GitHub Agent AI is not configured. Add XKIRO_API_KEY and GROQ_API_KEY to Render.");
+  if (!groqAgentKeys.length) throw new Error("GitHub Agent AI is not configured. Add GROQ_API_KEY (or GROQ_API_KEYS) to Render.");
 
   let lastError;
-  for (const provider of providers) {
+  for (let attempt = 0; attempt < groqAgentKeys.length; attempt++) {
+    const index = attempt;
     try {
-      const client = new OpenAI({ apiKey: provider.apiKey, baseURL: provider.baseURL });
+      const client = new OpenAI({ apiKey: groqAgentKeys[index], baseURL: "https://api.groq.com/openai/v1" });
       const completion = await client.chat.completions.create({
-        model: provider.model, messages, tools: toolDefinitions,
+        model: GROQ_AGENT_MODEL, messages, tools: toolDefinitions,
         tool_choice: "auto", temperature: 0.1, max_tokens: 1400
       });
-      console.log(`[GitHub Agent] Completed model request via ${provider.name} (${provider.model}).`);
+      console.log(`[GitHub Agent] Completed reasoning/tool request via Groq (${GROQ_AGENT_MODEL}).`);
       return completion;
     } catch (error) {
       lastError = error;
-      console.error(`[GitHub Agent] ${provider.name} model failed (${provider.model}):`, error?.message || error);
+      console.error(`[GitHub Agent] Groq reasoning model failed (${GROQ_AGENT_MODEL}):`, error?.message || error);
     }
   }
-  throw lastError || new Error("GitHub agent models are unavailable.");
+  throw lastError || new Error("Groq GitHub Agent model is unavailable.");
 }
 
 export function shouldHandleGitHubIntent(text) {
