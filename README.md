@@ -40,3 +40,26 @@ Each WhatsApp user can customise the assistant independently:
 - `.prompt reset` — clear your custom prompt and return to the default system prompt.
 
 Prompts are stored in PostgreSQL in the existing `bot_settings` table, keyed by the user's WhatsApp JID. In group chats, the prompt is keyed to the message participant, so one member's preferences do not become the group's shared prompt. Personal prompts are limited to 3,500 characters and cannot override the assistant's core rules, safety requirements, privacy boundaries, or actual capabilities. Prompt commands are handled locally and do not call the AI provider.
+
+
+## Developer workspaces (Vercel Sandbox)
+
+The bot can provision a separate persistent Linux microVM for each WhatsApp user through Vercel Sandbox. Workspace ownership is keyed to the user's private WhatsApp chat; developer commands are rejected in group chats.
+
+Add these environment variables to the Render web service:
+
+- `VERCEL_TOKEN` — a Vercel access token with access to the sandbox project. Keep this secret.
+- `VERCEL_TEAM_ID` — the Vercel team that owns the sandbox project.
+- `VERCEL_PROJECT_ID` — the dedicated `future-whatsapp-dev-sandbox` project ID.
+
+Commands:
+
+- `.dev help` — show developer workspace commands.
+- `.dev start` — create the user's private microVM.
+- `.dev status` — inspect workspace metadata.
+- `.dev run <command>` — run a shell command inside that user's microVM.
+- `.dev stop` — stop the VM while preserving its files in a persistent snapshot.
+
+The initial workspace is configured for one vCPU in the Cape Town region, with a 45-minute session timeout and a 2-minute command timeout. A stopped persistent workspace can resume when the user runs another command. Workspace metadata is stored in Neon; Vercel stores the sandbox filesystem snapshots. The Vercel account's usage allowance is shared across all users of this bot.
+
+Do not pass the Vercel access token into sandbox commands or expose it in WhatsApp messages. The token remains in the bot's Render environment and is used only by the server-side SDK.
