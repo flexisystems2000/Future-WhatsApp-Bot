@@ -794,6 +794,9 @@ async function startBot() {
 
       const jid = msg.key.remoteJid;
       const isFromMe = msg.key.fromMe;
+      // Never feed the bot account's own outgoing messages back into the AI pipeline.
+      // This prevents WhatsApp append/sync echoes from creating an infinite reply loop.
+      if (isFromMe) continue;
       // WhatsApp may address Message Yourself using either the account's
       // phone-number JID or its linked-device LID. Compare normalized JIDs
       // instead of using a substring check, which can miss LID self-chats.
