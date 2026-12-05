@@ -761,8 +761,16 @@ async function startBot() {
 
           const commandToken = trimmedCommandText.split(/\s+/, 1)[0].toLowerCase();
           if (commandToken === ".menu" || commandToken === ".help") {
-            console.log(`[Commands] Local menu fast-path messageId=${msg.key?.id || "unknown"}`);
-            await handlePublicCommands(sock, msg, ".menu", jid, true);
+            const menuStartedAt = Date.now();
+            const whatsappMessageAt = Number(msg.messageTimestamp || 0) * 1000;
+            const whatsappLagMs = whatsappMessageAt > 0 ? Math.max(0, menuStartedAt - whatsappMessageAt) : null;
+            console.log(`[Commands] Menu received messageId=${msg.key?.id || "unknown"} whatsappLagMs=${whatsappLagMs ?? "unknown"}`);
+            try {
+              await handlePublicCommands(sock, msg, ".menu", jid, true);
+              console.log(`[Commands] Menu send completed durationMs=${Date.now() - menuStartedAt}`);
+            } catch (error) {
+              console.error(`[Commands] Menu send failed durationMs=${Date.now() - menuStartedAt}:`, error);
+            }
             continue;
           }
 
