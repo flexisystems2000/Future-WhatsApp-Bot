@@ -5,7 +5,10 @@ import { getDeveloperSandbox } from "./developer-workspaces.js";
 
 const MAX_TOOL_ROUNDS = 5;
 const MAX_TOOL_OUTPUT = 2200;
-const MODEL = process.env.GITHUB_AGENT_MODEL || "openai/gpt-6-luna";
+const XKIRO_AGENT_MODEL = process.env.XKIRO_AGENT_MODEL || "cohere/command-a-reasoning";
+const GROQ_AGENT_MODEL = process.env.GROQ_AGENT_MODEL || "openai/gpt-oss-120b";
+const groqAgentKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(key => key.trim()).filter(Boolean);
+const xkiroAgentKey = (process.env.XKIRO_API_KEY || "").trim();
 
 function clip(value, max = MAX_TOOL_OUTPUT) {
   const text = String(value ?? "");
@@ -200,25 +203,34 @@ const toolDefinitions = [
   {type:"function",function:{name:"create_pull_request",description:"Create a pull request from an already-pushed branch. Only do this when the user explicitly asks.",parameters:{type:"object",properties:{repository:{type:"string"},title:{type:"string"},head:{type:"string"},base:{type:"string"},body:{type:"string"}},required:["repository","title","head","base"],additionalProperties:false}}}
 ];
 
-async function runModel(apiKeys, messages) {
+async function runModel(messages) {
+  const providers = [];
+  if (xkiroAgentKey) providers.push({
+    name: "xKiro", apiKey: xkiroAgentKey,
+    baseURL: "https://api.xkiro.com/v1", model: XKIRO_AGENT_MODEL
+  });
+  for (const apiKey of groqAgentKeys) providers.push({
+    name: "Groq", apiKey,
+    baseURL: "https://api.groq.com/openai/v1", model: GROQ_AGENT_MODEL
+  });
+  if (!providers.length) throw new Error("GitHub Agent AI is not configured. Add XKIRO_API_KEY and GROQ_API_KEY to Render.");
+
   let lastError;
-  for (const apiKey of apiKeys) {
+  for (const provider of providers) {
     try {
-      const client = new OpenAI({apiKey,baseURL:"https://openrouter.ai/api/v1"});
-      return await client.chat.completions.create({
-        model:MODEL,
-        messages,
-        tools:toolDefinitions,
-        tool_choice:"auto",
-        temperature:0.1,
-        max_tokens:1200
+      const client = new OpenAI({ apiKey: provider.apiKey, baseURL: provider.baseURL });
+      const completion = await client.chat.completions.create({
+        model: provider.model, messages, tools: toolDefinitions,
+        tool_choice: "auto", temperature: 0.1, max_tokens: 1400
       });
+      console.log(`[GitHub Agent] Completed model request via ${provider.name} (${provider.model}).`);
+      return completion;
     } catch (error) {
       lastError = error;
-      if (!/429|rate|timeout|temporar|5\d\d/i.test(String(error?.message || ""))) throw error;
+      console.error(`[GitHub Agent] ${provider.name} model failed (${provider.model}):`, error?.message || error);
     }
   }
-  throw lastError || new Error("GitHub agent model is unavailable.");
+  throw lastError || new Error("GitHub agent models are unavailable.");
 }
 
 export function shouldHandleGitHubIntent(text) {
@@ -229,7 +241,7 @@ export function shouldHandleGitHubIntent(text) {
     /\b(?:fix|inspect|review|search|test|build)\s+(?:my\s+)?(?:github\s+)?(?:repo|repository|codebase)\b/i.test(value);
 }
 
-export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUserId,apiKeys}) {
+export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUserId}) {
   if (!shouldHandleGitHubIntent(text)) return false;
   if (jid.endsWith("@g.us")) {
     await sock.sendMessage(jid,{text:"🔒 GitHub development requests are private. Please DM me to work with your GitHub account."},{quoted:msg});
@@ -257,7 +269,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
       {role:"user",content:userRequest}
     ];
     for (let round=0;round<MAX_TOOL_ROUNDS;round++) {
-      const completion = await runModel(apiKeys,messages);
+      const completion = await runModel(messages);
       const message = completion.choices?.[0]?.message;
       if (!message) throw new Error("The GitHub agent returned an empty response.");
       if (!message.tool_calls?.length) {
