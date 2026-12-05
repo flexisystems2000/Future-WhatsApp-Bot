@@ -661,12 +661,14 @@ async function startBot() {
     saveCreds().catch(error => console.error("[Auth DB] creds.update handler failed:", error));
   });
 
-  sock.ev.on("connection.update", ({ connection, lastDisconnect }) => {
+  sock.ev.on("connection.update", ({ connection, lastDisconnect, qr }) => {
     if (connection) console.log(`[WhatsApp] Connection state: ${connection}`);
+    if (qr) console.log("[WhatsApp] Pairing challenge received.");
     if (connection === "close") {
       isConnected = false;
-      const statusCode = lastDisconnect?.error?.output?.statusCode;
-      console.warn("[WhatsApp] Connection closed; status:", statusCode ?? "unknown");
+      const disconnectError = lastDisconnect?.error;
+      const statusCode = disconnectError?.output?.statusCode;
+      console.warn("[WhatsApp] Connection closed; status:", statusCode ?? "unknown", "reason:", disconnectError?.message || "no error message");
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
       if (shouldReconnect) {
         setTimeout(() => startBot().catch(error => console.error("[WhatsApp] Reconnect failed:", error)), 3000);
