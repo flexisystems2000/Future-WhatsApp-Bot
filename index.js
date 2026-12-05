@@ -352,7 +352,24 @@ app.get("/", (req, res) => {
       <meta charset="UTF-8">
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
       <title>WhatsApp Multi-AI Bot Dashboard</title>
-      <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+      <style>
+      *{box-sizing:border-box}
+      body{margin:0;min-height:100vh;padding:24px;display:flex;align-items:center;justify-content:center;background:#080d18;color:#e5e7eb;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+      body>div{width:100%;max-width:460px;padding:26px;background:#111a2b;border:1px solid #263247;border-radius:22px;box-shadow:0 24px 80px #0008}
+      h1{margin:0;font-size:21px;color:#6ee7b7;letter-spacing:.02em}
+      p{line-height:1.65}
+      label{display:block;margin-bottom:7px;color:#aab6c8;font-size:13px}
+      input{display:block;width:100%;padding:13px 14px;border:1px solid #334155;border-radius:12px;background:#080d18;color:#f8fafc;font-size:15px}
+      button{width:100%;margin-top:12px;padding:13px;border:0;border-radius:12px;background:#059669;color:white;font-weight:700;font-size:14px;cursor:pointer}
+      button:disabled{opacity:.6;cursor:wait}
+      #status-badge{padding:6px 11px;border-radius:999px;font-size:12px;font-weight:700;background:#78350f33;color:#fbbf24;border:1px solid #f59e0b55}
+      #code-container,#connected-banner{margin-top:22px;padding:18px;border:1px solid #334155;border-radius:14px;background:#080d18;text-align:center}
+      #pairing-code-display{margin:10px 0;color:#6ee7b7;font-size:30px;font-family:ui-monospace,monospace;font-weight:800;letter-spacing:.12em}
+      #connected-banner{background:#052e2444;border-color:#065f46;color:#6ee7b7}
+      #github-note{margin-top:16px;padding:14px;border:1px solid #334155;border-radius:12px;background:#0b1423;color:#aab6c8;font-size:13px;line-height:1.6}
+      .hidden{display:none!important}
+      @media(max-width:480px){body{padding:14px}body>div{padding:20px}}
+    </style>
     </head>
     <body class="bg-slate-950 text-slate-100 min-h-screen flex items-center justify-center p-4">
       <div class="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl">
@@ -384,6 +401,10 @@ app.get("/", (req, res) => {
 
         <div id="connected-banner" class="hidden mt-6 bg-emerald-950/40 border border-emerald-800/50 rounded-xl p-4 text-center">
           <p class="text-emerald-400 font-semibold text-sm">✅ Bot is active and connected!</p>
+        </div>
+        <div id="github-note">
+          <strong style="color:#e5e7eb">GitHub connection</strong><br>
+          GitHub links are private to each WhatsApp user. Check your account in your bot chat with <strong style="color:#6ee7b7">.github status</strong>.
         </div>
       </div>
 
