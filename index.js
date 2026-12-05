@@ -219,6 +219,9 @@ const puter = initPuter(process.env.PUTER_AUTH_TOKEN);
 // Global runtime variables
 let sock = null;
 let isConnected = false;
+let authCreds = null;
+let persistAuthCreds = async () => {};
+let pairingRequestInProgress = false;
 
 // Bot Memory State
 const state = {
@@ -413,20 +416,33 @@ app.post("/api/pair", async (req, res) => {
     return res.status(400).json({ success: false, error: "Phone number is required." });
   }
 
-  if (isConnected) {
-    return res.json({ success: false, error: "Bot is already connected." });
+  if (authCreds?.registered) {
+    return res.status(409).json({ success: false, error: "This WhatsApp session is already registered." });
+  }
+  if (pairingRequestInProgress) {
+    return res.status(409).json({ success: false, error: "A pairing-code request is already in progress. Please wait." });
   }
 
   try {
-    const cleanNumber = phone.replace(/[^0-9]/g, "");
-    if (!sock) {
-      return res.status(500).json({ success: false, error: "Bot socket not ready yet. Please wait a few seconds and try again." });
+    const cleanNumber = String(phone).replace(/[^0-9]/g, "");
+    if (cleanNumber.length < 10 || cleanNumber.length > 15) {
+      return res.status(400).json({ success: false, error: "Enter the WhatsApp number with country code, using digits only." });
     }
+    if (!sock) {
+      return res.status(503).json({ success: false, error: "WhatsApp socket is not ready yet. Please wait a few seconds and try again." });
+    }
+
+    pairingRequestInProgress = true;
     const code = await sock.requestPairingCode(cleanNumber);
-    res.json({ success: true, code });
+    // Persist the ephemeral pairing credentials immediately, not only on a later event.
+    await persistAuthCreds();
+    console.log("[WhatsApp] Pairing code generated and pairing credentials saved.");
+    return res.json({ success: true, code });
   } catch (err) {
-    console.error("Pairing code error:", err);
-    res.status(500).json({ success: false, error: err.message || "Failed to get pairing code." });
+    console.error("[WhatsApp] Pairing-code request failed:", err);
+    return res.status(500).json({ success: false, error: err.message || "Failed to get pairing code." });
+  } finally {
+    pairingRequestInProgress = false;
   }
 });
 
@@ -632,6 +648,8 @@ async function archiveMediaWithAutoInstruction(imageMessage, captionText) {
 async function startBot() {
   await loadRuntimeSettings();
   const { state: authState, saveCreds } = await initPostgresAuthState("default");
+  authCreds = authState.creds;
+  persistAuthCreds = saveCreds;
 
   sock = makeWASocket({
     auth: authState,
