@@ -6,7 +6,7 @@ import pino from "pino";
 import { Pool } from "pg";
 import { initializeDeveloperWorkspaces, handleDeveloperCommand } from "./developer-workspaces.js";
 import { handleGitHubCommand, handleGitHubCallback } from "./github-integration.js";
-import { handleGitHubAgentRequest, handleGitHubPublishCommand, shouldHandleGitHubIntent } from "./github-agent.js";
+import { handleGitHubAgentRequest, handleGitHubPublishCommand, shouldHandleGitHubIntent, startGitHubAgentWorker } from "./github-agent.js";
 import { buildContextMessages, mergeConversationSummary } from "./context-manager.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
@@ -1715,6 +1715,6 @@ app.get("/github/callback", (req, res) => {
 // Start Express Server & Bot Socket
 app.listen(PORT, async () => {
   console.log(`🚀 Web Dashboard running on port ${PORT}`);
-  try { await pool.query("SELECT 1"); console.log("✅ PostgreSQL persistence connected."); await initializeDeveloperWorkspaces(pool); console.log("✅ Developer workspace metadata table ready."); await startBot(); }
+  try { await pool.query("SELECT 1"); console.log("✅ PostgreSQL persistence connected."); await initializeDeveloperWorkspaces(pool); console.log("✅ Developer workspace metadata table ready."); startGitHubAgentWorker({ pool, getSocket: () => isConnected ? sock : null }); await startBot(); }
   catch (error) { console.error("❌ Startup failed; database-backed storage is required:", error); process.exit(1); }
 });
