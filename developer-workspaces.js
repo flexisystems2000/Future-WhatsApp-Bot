@@ -93,6 +93,11 @@ async function ensureWorkspace(pool, ownerUserId) {
   return { sandbox, record: result.rows[0], created: true };
 }
 
+export async function getDeveloperSandbox(pool, ownerUserId) {
+  const workspace = await ensureWorkspace(pool, ownerUserId);
+  return workspace.sandbox;
+}
+
 function clipOutput(value) {
   const text = String(value || "").trim();
   if (!text) return "";
