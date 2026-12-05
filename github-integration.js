@@ -116,6 +116,9 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
         ".github connect — Connect your GitHub account",
         ".github status — Check your connection",
         ".github repos — List your repositories",
+        ".github ask <task> — Ask the GitHub developer assistant",
+        ".github publish — Review sandbox changes before publishing",
+        ".github publish confirm — Push reviewed changes to a new branch",
         ".github disconnect — Remove your saved connection",
         "",
         "Your GitHub account is private to your WhatsApp account."
