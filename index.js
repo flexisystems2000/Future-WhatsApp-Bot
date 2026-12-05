@@ -793,6 +793,9 @@ async function startBot() {
       cacheRawMessage(msg);
 
       const jid = msg.key.remoteJid;
+      // Ignore WhatsApp Channels (newsletter chats) completely.
+      // Channel JIDs use the @newsletter suffix and must never reach commands or AI.
+      if (typeof jid === "string" && jid.endsWith("@newsletter")) continue;
       const isFromMe = msg.key.fromMe;
       // Never feed the bot account's own outgoing messages back into the AI pipeline.
       // This prevents WhatsApp append/sync echoes from creating an infinite reply loop.
