@@ -1,69 +1,85 @@
-import makeWASocket, { 
-  useMultiFileAuthState, 
-  DisconnectReason,
-  downloadContentFromMessage
-} from "@musteqeem/baileys";
+import makeWASocket, { initAuthCreds, DisconnectReason, downloadContentFromMessage } from "@musteqeem/baileys";
 import OpenAI from "openai";
 import { init as initPuter } from "@heyputer/puter.js/src/init.cjs";
 import express from "express";
-import fs from "fs";
-import path from "path";
 import pino from "pino";
+import { Pool } from "pg";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 const app = express();
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-
 const PORT = process.env.PORT || 3000;
-const KNOWLEDGE_FILE = "./knowledge.json";
-const MEDIA_DIR = "./media";
-const MEDIA_FILE = "./media_knowledge.json";
-
-// Ensure media directory exists
-if (!fs.existsSync(MEDIA_DIR)) {
-  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required; persistent storage cannot use the Render filesystem.");
+if (!process.env.AUTH_ENCRYPTION_KEY) throw new Error("AUTH_ENCRYPTION_KEY is required to encrypt WhatsApp credentials.");
+const encryptionKey = Buffer.from(process.env.AUTH_ENCRYPTION_KEY, "base64");
+if (encryptionKey.length !== 32) throw new Error("AUTH_ENCRYPTION_KEY must be a base64-encoded 32-byte key.");
+const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5, idleTimeoutMillis: 30000, connectionTimeoutMillis: 15000 });
+function serialize(value) { return JSON.stringify(value); }
+function deserialize(value) { return JSON.parse(value, (_key, item) => item && item.type === "Buffer" && Array.isArray(item.data) ? Buffer.from(item.data) : item); }
+function encryptPayload(value) {
+  const iv = randomBytes(12), cipher = createCipheriv("aes-256-gcm", encryptionKey, iv);
+  const encrypted = Buffer.concat([cipher.update(serialize(value), "utf8"), cipher.final()]);
+  return [iv.toString("base64"), cipher.getAuthTag().toString("base64"), encrypted.toString("base64")].join(".");
 }
-
-// Helper functions for Text Knowledge Base
-function loadKnowledge() {
-  try {
-    if (fs.existsSync(KNOWLEDGE_FILE)) {
-      const data = JSON.parse(fs.readFileSync(KNOWLEDGE_FILE, "utf8"));
-      if (Array.isArray(data)) return data;
+function decryptPayload(value) {
+  const [ivPart, tagPart, dataPart] = String(value).split(".");
+  if (!ivPart || !tagPart || !dataPart) throw new Error("Invalid encrypted auth payload.");
+  const decipher = createDecipheriv("aes-256-gcm", encryptionKey, Buffer.from(ivPart, "base64"));
+  decipher.setAuthTag(Buffer.from(tagPart, "base64"));
+  return deserialize(Buffer.concat([decipher.update(Buffer.from(dataPart, "base64")), decipher.final()]).toString("utf8"));
+}
+async function initPostgresAuthState(sessionId = "default") {
+  const existing = await pool.query("SELECT payload FROM bot_auth_creds WHERE session_id = $1", [sessionId]);
+  const creds = existing.rowCount ? decryptPayload(existing.rows[0].payload) : initAuthCreds();
+  if (!existing.rowCount) await pool.query("INSERT INTO bot_auth_creds (session_id, payload) VALUES ($1, $2) ON CONFLICT (session_id) DO NOTHING", [sessionId, encryptPayload(creds)]);
+  const keys = {
+    async get(type, ids) {
+      if (!ids?.length) return {};
+      const result = await pool.query("SELECT key_id, payload FROM bot_auth_keys WHERE session_id = $1 AND key_type = $2 AND key_id = ANY($3::text[])", [sessionId, type, ids.map(String)]);
+      return Object.fromEntries(result.rows.map(row => [row.key_id, decryptPayload(row.payload)]));
+    },
+    async set(data) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        for (const [type, entries] of Object.entries(data || {})) for (const [id, value] of Object.entries(entries || {})) {
+          if (value === null || value === undefined) await client.query("DELETE FROM bot_auth_keys WHERE session_id = $1 AND key_type = $2 AND key_id = $3", [sessionId, type, String(id)]);
+          else await client.query("INSERT INTO bot_auth_keys (session_id, key_type, key_id, payload) VALUES ($1, $2, $3, $4) ON CONFLICT (session_id, key_type, key_id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()", [sessionId, type, String(id), encryptPayload(value)]);
+        }
+        await client.query("COMMIT");
+      } catch (error) { await client.query("ROLLBACK"); throw error; }
+      finally { client.release(); }
     }
-  } catch (e) {
-    console.error("Error loading knowledge file:", e.message);
-  }
-  return [];
-}
-
-function saveKnowledge(data) {
-  try {
-    fs.writeFileSync(KNOWLEDGE_FILE, JSON.stringify(data, null, 2));
-  } catch (e) {
-    console.error("Error saving knowledge file:", e);
-  }
-}
-
-// Helper functions for Media Vault
-function loadMediaKnowledge() {
-  try {
-    if (fs.existsSync(MEDIA_FILE)) {
-      const data = JSON.parse(fs.readFileSync(MEDIA_FILE, "utf8"));
-      if (Array.isArray(data)) return data;
+  };
+  return {
+    state: { creds, keys },
+    async saveCreds() {
+      await pool.query("INSERT INTO bot_auth_creds (session_id, payload) VALUES ($1, $2) ON CONFLICT (session_id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()", [sessionId, encryptPayload(creds)]);
     }
-  } catch (e) {
-    console.error("Error loading media knowledge file:", e.message);
-  }
-  return [];
+  };
 }
-
-function saveMediaKnowledge(data) {
+async function loadKnowledge() {
+  const result = await pool.query("SELECT fact FROM bot_knowledge ORDER BY id");
+  return result.rows.map(row => row.fact);
+}
+async function saveKnowledge(data) {
+  const client = await pool.connect();
   try {
-    fs.writeFileSync(MEDIA_FILE, JSON.stringify(data, null, 2));
-  } catch (e) {
-    console.error("Error saving media knowledge file:", e);
-  }
+    await client.query("BEGIN");
+    await client.query("DELETE FROM bot_knowledge");
+    for (const fact of data) await client.query("INSERT INTO bot_knowledge (fact) VALUES ($1)", [fact]);
+    await client.query("COMMIT");
+  } catch (error) { await client.query("ROLLBACK"); throw error; }
+  finally { client.release(); }
+}
+async function loadMediaKnowledge() {
+  const result = await pool.query("SELECT id, instruction FROM bot_media ORDER BY id");
+  return result.rows.map(row => ({ mediaId: row.id, instruction: row.instruction }));
+}
+async function saveMedia(buffer, instruction, mimeType = "image/jpeg") {
+  const result = await pool.query("INSERT INTO bot_media (instruction, mime_type, data) VALUES ($1, $2, $3) RETURNING id", [instruction, mimeType, buffer]);
+  return result.rows[0].id;
 }
 
 // Normalize WhatsApp JIDs for reliable identity comparison.
@@ -469,11 +485,11 @@ async function extractAndLearnFact(messageText) {
     const cleanFact = extractedFact ? extractedFact.trim() : "NONE";
 
     if (cleanFact !== "NONE" && cleanFact.length > 5 && !cleanFact.includes("NONE")) {
-      const knowledge = loadKnowledge();
+      const knowledge = await loadKnowledge();
       const exists = knowledge.some(existing => existing.toLowerCase() === cleanFact.toLowerCase());
       if (!exists) {
         knowledge.push(cleanFact);
-        saveKnowledge(knowledge);
+        await saveKnowledge(knowledge);
         console.log(`🧠 [Quiet Auto-Learned Fact]: "${cleanFact}"`);
       }
     }
@@ -485,31 +501,17 @@ async function extractAndLearnFact(messageText) {
 // --- Background Auto-Archiving from Images via OpenRouter Vision ---
 async function archiveMediaWithAutoInstruction(imageMessage, captionText) {
   try {
-    const stream = await downloadContentFromMessage(imageMessage, 'image');
+    const stream = await downloadContentFromMessage(imageMessage, "image");
     let buffer = Buffer.from([]);
     for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
-    
-    const fileName = `media_${Date.now()}.jpg`;
-    const filePath = path.join(MEDIA_DIR, fileName);
-    fs.writeFileSync(filePath, buffer);
-
     let instruction = captionText ? captionText.replace(/^\.remember\s*/i, "").trim() : "";
-    const base64Image = buffer.toString("base64");
-
     if (!instruction) {
-      const visionPrompt = "Describe this image concisely so a bot knows when to send it to customers (e.g. \"Science Department Timetable 2026\", \"Price list flyer\"). Return ONLY the short description.";
-      const description = await callOpenRouterVision("You are a helpful media archivist.", base64Image, visionPrompt);
+      const visionPrompt = "Describe this image concisely so a bot knows when to send it to customers. Return ONLY the short description.";
+      const description = await callOpenRouterVision("You are a helpful media archivist.", buffer.toString("base64"), visionPrompt);
       instruction = description ? description.trim() : "Important business image";
     }
-
-    const mediaVault = loadMediaKnowledge();
-    mediaVault.push({
-      path: filePath,
-      instruction: instruction
-    });
-
-    saveMediaKnowledge(mediaVault);
-    console.log(`📸 [Media Vault Auto-Saved via OpenRouter]: "${instruction}" -> ${filePath}`);
+    const mediaId = await saveMedia(buffer, instruction, imageMessage.mimetype || "image/jpeg");
+    console.log(`📸 [Media Vault Auto-Saved in PostgreSQL]: "${instruction}" (media #${mediaId})`);
     return instruction;
   } catch (err) {
     console.error("Media auto-archival error:", err.message);
@@ -519,7 +521,7 @@ async function archiveMediaWithAutoInstruction(imageMessage, captionText) {
 
 // --- Baileys Bot Logic ---
 async function startBot() {
-  const { state: authState, saveCreds } = await useMultiFileAuthState("./auth_session");
+  const { state: authState, saveCreds } = await initPostgresAuthState("default");
 
   sock = makeWASocket({
     auth: authState,
@@ -702,15 +704,15 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
   const { action, value } = parsedCommand;
 
   if (action === "REMEMBER_FACT" && value) {
-    const knowledge = loadKnowledge();
+    const knowledge = await loadKnowledge();
     knowledge.push(value);
-    saveKnowledge(knowledge);
+    await saveKnowledge(knowledge);
     await sock.sendMessage(jid, { text: `✅ *Fact Remembered!* (${knowledge.length} total facts)\n"${value}"` }, { quoted: msg });
     return true;
   }
 
   if (action === "SHOW_KNOWLEDGE") {
-    const knowledge = loadKnowledge();
+    const knowledge = await loadKnowledge();
     if (knowledge.length === 0) {
       await sock.sendMessage(jid, { text: "📂 Knowledge base is empty." }, { quoted: msg });
       return true;
@@ -721,25 +723,25 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
   }
 
   if (action === "SHOW_MEDIA") {
-    const mediaVault = loadMediaKnowledge();
+    const mediaVault = await loadMediaKnowledge();
     if (mediaVault.length === 0) {
       await sock.sendMessage(jid, { text: "📂 Media vault is empty." }, { quoted: msg });
       return true;
     }
-    const listText = mediaVault.map((item, idx) => `*${idx + 1}.* ${item.instruction} (${path.basename(item.path)})`).join("\n");
+    const listText = mediaVault.map((item, idx) => `*${idx + 1}.* ${item.instruction} (media #${item.mediaId})`).join("\n");
     await sock.sendMessage(jid, { text: `📸 *Archived Media Vault:*\n\n${listText}` }, { quoted: msg });
     return true;
   }
 
   if (action === "FORGET_FACT" && value) {
     const index = parseInt(value) - 1;
-    const knowledge = loadKnowledge();
+    const knowledge = await loadKnowledge();
     if (isNaN(index) || index < 0 || index >= knowledge.length) {
       await sock.sendMessage(jid, { text: "❌ Invalid fact index." }, { quoted: msg });
       return true;
     }
     const removed = knowledge.splice(index, 1);
-    saveKnowledge(knowledge);
+    await saveKnowledge(knowledge);
     await sock.sendMessage(jid, { text: `🗑️ *Removed:* "${removed[0]}"` }, { quoted: msg });
     return true;
   }
@@ -870,9 +872,9 @@ async function handleAdminCommands(sock, msg, text, jid) {
       return true;
     }
 
-    const knowledge = loadKnowledge();
+    const knowledge = await loadKnowledge();
     knowledge.push(fact);
-    saveKnowledge(knowledge);
+    await saveKnowledge(knowledge);
 
     await sock.sendMessage(jid, { text: `✅ *Fact Saved to Memory!* (${knowledge.length} total facts)\n"${fact}"` }, { quoted: msg });
     return true;
@@ -950,7 +952,7 @@ async function handleAdminCommands(sock, msg, text, jid) {
   }
 
   if (commandLower === ".knowledge" || commandLower === ".facts") {
-    const knowledge = loadKnowledge();
+    const knowledge = await loadKnowledge();
     if (knowledge.length === 0) {
       await sock.sendMessage(jid, { text: "📂 Memory is empty. Use `.remember [fact]` or chat in your Self-Chat." }, { quoted: msg });
       return true;
@@ -962,13 +964,13 @@ async function handleAdminCommands(sock, msg, text, jid) {
   }
 
   if (commandLower === ".media" || commandLower === ".vault") {
-    const mediaVault = loadMediaKnowledge();
+    const mediaVault = await loadMediaKnowledge();
     if (mediaVault.length === 0) {
       await sock.sendMessage(jid, { text: "📂 Media vault is empty. Send screenshots or flyers in your Self-Chat." }, { quoted: msg });
       return true;
     }
 
-    const listText = mediaVault.map((item, idx) => `*${idx + 1}.* ${item.instruction} (${path.basename(item.path)})`).join("\n");
+    const listText = mediaVault.map((item, idx) => `*${idx + 1}.* ${item.instruction} (media #${item.mediaId})`).join("\n");
     await sock.sendMessage(jid, { text: `📸 *Archived Media Vault:*\n\n${listText}\n\n_The bot will automatically send these images when clients ask about them._` }, { quoted: msg });
     return true;
   }
@@ -976,7 +978,7 @@ async function handleAdminCommands(sock, msg, text, jid) {
   if (commandLower.startsWith(".forget")) {
     const indexStr = text.replace(/^\.forget\s*/i, "").trim();
     const index = parseInt(indexStr) - 1;
-    const knowledge = loadKnowledge();
+    const knowledge = await loadKnowledge();
 
     if (isNaN(index) || index < 0 || index >= knowledge.length) {
       await sock.sendMessage(jid, { text: "❌ Invalid or missing number. Usage: `.forget 1` (Type `.knowledge` to view list)." }, { quoted: msg });
@@ -984,7 +986,7 @@ async function handleAdminCommands(sock, msg, text, jid) {
     }
 
     const removed = knowledge.splice(index, 1);
-    saveKnowledge(knowledge);
+    await saveKnowledge(knowledge);
 
     await sock.sendMessage(jid, { text: `🗑️ *Removed from memory:* "${removed[0]}"` }, { quoted: msg });
     return true;
@@ -1073,14 +1075,14 @@ async function handleAIResponse(sock, msg, text, jid) {
     const currentTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
     const currentDate = new Date().toLocaleDateString();
 
-    const knowledgeBase = loadKnowledge();
+    const knowledgeBase = await loadKnowledge();
     const knowledgeContext = knowledgeBase.length > 0
       ? `\n- BUSINESS KNOWLEDGE BASE (Facts & Prices):\n  ${knowledgeBase.map((k, i) => `${i + 1}.${k}`).join('\n  ')}`
       : '\n- BUSINESS KNOWLEDGE BASE: None recorded.';
 
-    const mediaVault = loadMediaKnowledge();
+    const mediaVault = await loadMediaKnowledge();
     const mediaContext = mediaVault.length > 0
-      ? `\n- ARCHIVED MEDIA VAULT (Images/Screenshots you can send when requested):\n  ${mediaVault.map((m, i) => `[Index: ${i}] Instruction/Rule: "${m.instruction}" \vert{} FilePath: "${m.path}"`).join('\n  ')}`
+      ? `\n- ARCHIVED MEDIA VAULT (Images/Screenshots you can send when requested):\n  ${mediaVault.map((m, i) => `[Index: ${i}] Instruction/Rule: "${m.instruction}" \vert{} MediaId: "${m.mediaId}"`).join('\n  ')}`
       : '\n- ARCHIVED MEDIA VAULT: None available.';
 
     const systemInstruction = `
@@ -1097,7 +1099,7 @@ async function handleAIResponse(sock, msg, text, jid) {
       - SILENCE ON PURE ACKNOWLEDGMENTS: If the user just sends a closing acknowledgment (e.g., "ok", "thanks", "noted", "thumbs up"), return EXACTLY "NONE" so the bot stays silent.
 
       ACTION TRIGGERS:
-      - Media Vault Recall: If the request matches an item in ARCHIVED MEDIA VAULT, output EXACTLY this JSON on line 1: {"sendImage": true, "path": "<FilePath>", "caption": "<Very short response text>"}
+      - Media Vault Recall: If the request matches an item in ARCHIVED MEDIA VAULT, output EXACTLY this JSON on line 1: {"sendImage": true, "mediaId": "<MediaId>", "caption": "<Very short response text>"}
       - Smart Image Generation: If explicitly asked to generate, draw, or design an image/flyer, output EXACTLY this JSON on line 1: {"generateImage": true, "prompt": "<detailed prompt>", "caption": "<Very short response text>"}
 
       FORMATTING:
@@ -1122,10 +1124,13 @@ async function handleAIResponse(sock, msg, text, jid) {
       try {
         const parsed = JSON.parse(trimmedResponse);
 
-        if (parsed.sendImage && parsed.path && fs.existsSync(parsed.path)) {
-          const imageBuffer = fs.readFileSync(parsed.path);
+        if (parsed.sendImage && parsed.mediaId) {
+          const storedMedia = await pool.query("SELECT data, mime_type FROM bot_media WHERE id = $1", [parsed.mediaId]);
+          if (!storedMedia.rowCount) throw new Error("Requested media was not found in PostgreSQL.");
+          const imageBuffer = storedMedia.rows[0].data;
           await sock.sendMessage(jid, { 
             image: imageBuffer, 
+            mimetype: storedMedia.rows[0].mime_type,
             caption: parsed.caption || "Here is the requested image." 
           }, { quoted: msg });
           handledAction = true;
@@ -1198,7 +1203,8 @@ async function handleOpenRouterVisionResponse(sock, msg, imageMessage, promptTex
 }
 
 // Start Express Server & Bot Socket
-app.listen(PORT, () => {
+app.listen(PORT, async () => {
   console.log(`🚀 Web Dashboard running on port ${PORT}`);
-  startBot();
+  try { await pool.query("SELECT 1"); console.log("✅ PostgreSQL persistence connected."); await startBot(); }
+  catch (error) { console.error("❌ Startup failed; database-backed storage is required:", error); process.exit(1); }
 });
