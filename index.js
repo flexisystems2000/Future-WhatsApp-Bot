@@ -6,6 +6,7 @@ import pino from "pino";
 import { Pool } from "pg";
 import { initializeDeveloperWorkspaces, handleDeveloperCommand } from "./developer-workspaces.js";
 import { handleGitHubCommand, handleGitHubCallback } from "./github-integration.js";
+import { handleGitHubAgentRequest, shouldHandleGitHubIntent } from "./github-agent.js";
 import { buildContextMessages, mergeConversationSummary } from "./context-manager.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
@@ -856,7 +857,26 @@ async function startBot() {
       }
 
 
-      // GitHub connections are private per-user commands and bypass chat filters.
+      // GitHub natural-language requests and explicit .github ask requests.
+      if (text && shouldHandleGitHubIntent(text.trim())) {
+        try {
+          await handleGitHubAgentRequest({
+            pool,
+            sock,
+            msg,
+            text,
+            jid,
+            ownerUserId: getPromptUserId(msg, jid),
+            apiKeys
+          });
+        } catch (error) {
+          console.error("[GitHub Agent] Dispatch failed:", error?.message || error);
+          await sock.sendMessage(jid, { text: "❌ GitHub assistant failed. Please try again." }, { quoted: msg }).catch(() => {});
+        }
+        continue;
+      }
+
+      // Remaining GitHub connection commands are handled locally.
       if (text && /^\.github(?:\s|$)/i.test(text.trim())) {
         try {
           await handleGitHubCommand({
