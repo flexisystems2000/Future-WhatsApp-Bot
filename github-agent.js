@@ -206,7 +206,7 @@ async function executeTool(name, args, context) {
     const repo = safeRepo(args.repository);
     const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
     const status = await sandbox.runCommand({cmd:"git",args:["status","--short"],cwd:repoPath});
-    return { repository:repo, workspace_ready:true, path:repoPath, current_changes:clip(await status.stdout(),1000) };
+    return { repository:repo, workspace_ready:true, current_changes:clip(await status.stdout(),1000) };
   }
 
   if (name === "write_workspace_file") {
@@ -222,7 +222,7 @@ async function executeTool(name, args, context) {
       "ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()",
       ["github_agent_workspace:" + ownerUserId, JSON.stringify({ repository:repo, repoPath, updatedAt:new Date().toISOString() })]
     );
-    return { written:true, repository:repo, path:filePath, characters:content.length, note:"Changes are only in the user's private sandbox; nothing has been pushed to GitHub." };
+    return { written:true, repository:repo, path:filePath, characters:content.length, note:"Changes are saved in the private workspace; nothing has been pushed to GitHub." };
   }
 
   if (name === "create_workspace_branch") {
@@ -301,12 +301,12 @@ const toolDefinitions = [
   {type:"function",function:{name:"download_repository_file",description:"Get a GitHub download page and raw download URL for one repository file.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"},ref:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
   {type:"function",function:{name:"inspect_repository",description:"Inspect repository metadata and a bounded list of tracked file paths.",parameters:{type:"object",properties:{repository:{type:"string"},ref:{type:"string"}},required:["repository"],additionalProperties:false}}},
   {type:"function",function:{name:"read_repository_file",description:"Read one text file from a repository, returning a bounded excerpt.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"},ref:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
-  {type:"function",function:{name:"search_repository",description:"Search source text in the connected user's isolated sandbox clone.",parameters:{type:"object",properties:{repository:{type:"string"},query:{type:"string"}},required:["repository","query"],additionalProperties:false}}},
-  {type:"function",function:{name:"prepare_repository_workspace",description:"Clone or resume a repository in the user's private persistent sandbox.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
-  {type:"function",function:{name:"write_workspace_file",description:"Create or replace a file in the user's private sandbox only. Never pushes to GitHub.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"},content:{type:"string"}},required:["repository","path","content"],additionalProperties:false}}},
+  {type:"function",function:{name:"search_repository",description:"Search source text in the connected user's private workspace copy.",parameters:{type:"object",properties:{repository:{type:"string"},query:{type:"string"}},required:["repository","query"],additionalProperties:false}}},
+  {type:"function",function:{name:"prepare_repository_workspace",description:"Clone or resume a repository in the user's private workspace.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
+  {type:"function",function:{name:"write_workspace_file",description:"Create or replace a file in the user's private workspace only. Never pushes to GitHub.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"},content:{type:"string"}},required:["repository","path","content"],additionalProperties:false}}},
   {type:"function",function:{name:"create_workspace_branch",description:"Create and switch to a new Git branch in the private repository workspace.",parameters:{type:"object",properties:{repository:{type:"string"},branch:{type:"string"}},required:["repository","branch"],additionalProperties:false}}},
   {type:"function",function:{name:"delete_workspace_file",description:"Remove a file from the private workspace only. Never deletes a file directly from GitHub; publishing is a separate confirmed action.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
-  {type:"function",function:{name:"run_project_check",description:"Run one allowlisted project check in the user's sandbox.",parameters:{type:"object",properties:{repository:{type:"string"},check:{type:"string",enum:["npm test","npm build","npm lint","node syntax check","python tests"]},path:{type:"string"}},required:["repository","check"],additionalProperties:false}}},
+  {type:"function",function:{name:"run_project_check",description:"Run one allowlisted project check in the user's private workspace.",parameters:{type:"object",properties:{repository:{type:"string"},check:{type:"string",enum:["npm test","npm build","npm lint","node syntax check","python tests"]},path:{type:"string"}},required:["repository","check"],additionalProperties:false}}},
   {type:"function",function:{name:"create_pull_request",description:"Create a pull request from an already-pushed branch. Only do this when the user explicitly asks.",parameters:{type:"object",properties:{repository:{type:"string"},title:{type:"string"},head:{type:"string"},base:{type:"string"},body:{type:"string"}},required:["repository","title","head","base"],additionalProperties:false}}}
 ];
 
@@ -663,8 +663,7 @@ async function processClaimedTask(pool, task) {
     console.error("[GitHub Agent] Task " + task.key + " execution failed:", detail);
     if (isPermanentTaskError(error)) {
       await finishTask(pool, task, "blocked",
-        "I couldn't continue this GitHub task because access or configuration needs attention: " + detail +
-        ". Your sandbox files and saved progress are preserved.");
+        "I couldn't continue this GitHub task because access or configuration needs attention. Please check your GitHub connection and try again. Your saved progress is preserved.");
     } else {
       const delayMs = Math.min(5 * 60 * 1000, 5000 * (2 ** Math.min(retryCount - 1, 6)));
       await updateTask(pool, task, {
@@ -776,7 +775,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
     return true;
   } catch (error) {
     console.error("[GitHub Agent] Could not queue request:",error?.message || error);
-    await sock.sendMessage(jid,{text:"❌ GitHub assistant could not start: " + String(error?.message || error).slice(0,350)},{quoted:msg}).catch(() => {});
+    await sock.sendMessage(jid,{text:"❌ I couldn't start your GitHub task. Please try again shortly."},{quoted:msg}).catch(() => {});
     return true;
   }
 }
@@ -797,7 +796,7 @@ export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUs
     const stateResult=await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1",[stateKey]);
     const state=stateResult.rows[0]?.setting_value;
     if (!state?.repository || !state?.repoPath) {
-      await sock.sendMessage(jid,{text:"There are no GitHub sandbox changes ready to publish. Ask me to edit a repository first."},{quoted:msg});
+      await sock.sendMessage(jid,{text:"There are no pending workspace changes to publish. Ask me to edit a repository first."},{quoted:msg});
       return true;
     }
     const {sandbox}=await getDeveloperSandbox(pool,ownerUserId);
@@ -806,7 +805,7 @@ export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUs
     const statusText=String(await status.stdout()).trim();
     if (status.exitCode !== 0) throw new Error("Could not inspect the workspace changes.");
     if (!statusText) {
-      await sock.sendMessage(jid,{text:"Your sandbox repository has no changes to publish."},{quoted:msg});
+      await sock.sendMessage(jid,{text:"Your workspace has no changes to publish."},{quoted:msg});
       return true;
     }
     const confirm=/^\.github\s+publish\s+confirm$/i.test(command);
@@ -826,7 +825,7 @@ export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUs
         statusText.slice(0,1400),
         diffText ? "\nChange summary:\n"+diffText.slice(0,1000) : "",
         "",
-        "Nothing has been pushed yet. Review the changes in your sandbox, then send:",
+        "Nothing has been pushed yet. Review the changes, then send:",
         ".github publish confirm",
         "This confirmation expires in 10 minutes."
       ].filter(Boolean).join("\n")},{quoted:msg});
@@ -857,7 +856,7 @@ export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUs
     return true;
   } catch(error) {
     console.error("[GitHub Agent] Publish failed:",error?.message || error);
-    await sock.sendMessage(jid,{text:"❌ Publish failed: "+String(error?.message || error).slice(0,400)},{quoted:msg});
+    await sock.sendMessage(jid,{text:"❌ I couldn't publish these changes. Please try again shortly."},{quoted:msg});
     return true;
   }
 }
