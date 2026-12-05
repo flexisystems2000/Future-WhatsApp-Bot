@@ -759,7 +759,7 @@ async function startBot() {
             continue;
           }
 
-          const commandToken = trimmedCommandText.split(/\\s+/, 1)[0].toLowerCase();
+          const commandToken = trimmedCommandText.split(/\s+/, 1)[0].toLowerCase();
           if (commandToken === ".menu" || commandToken === ".help") {
             console.log(`[Commands] Local menu fast-path messageId=${msg.key?.id || "unknown"}`);
             await handlePublicCommands(sock, msg, ".menu", jid, true);
