@@ -750,8 +750,18 @@ async function startBot() {
 
       const jid = msg.key.remoteJid;
       const isFromMe = msg.key.fromMe;
-      const myNumber = sock.user?.id ? sock.user.id.split(':')[0] : '';
-      const isSelfChat = jid.includes(myNumber);
+      // WhatsApp may address Message Yourself using either the account's
+      // phone-number JID or its linked-device LID. Compare normalized JIDs
+      // instead of using a substring check, which can miss LID self-chats.
+      const normalizeSelfJid = (value) => {
+        if (typeof value !== "string" || !value) return "";
+        return value.trim().toLowerCase().replace(/:\\d+(?=@)/, "");
+      };
+      const currentChatJid = normalizeSelfJid(jid);
+      const ownJids = [sock.user?.id, sock.user?.lid]
+        .map(normalizeSelfJid)
+        .filter(Boolean);
+      const isSelfChat = ownJids.includes(currentChatJid);
       const isGroup = jid.endsWith('@g.us');
 
       // 1. Universal Disappearing Messages Reset
