@@ -681,11 +681,28 @@ async function startBot() {
     }
   });
 
+  // Track recently processed message IDs so notify/append sync events cannot duplicate replies.
+  const processedMessageIds = new Set();
+
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
-    if (type !== "notify") return;
+    console.log(`[WhatsApp] messages.upsert type=${type} count=${messages?.length || 0}`);
+    if (type !== "notify" && type !== "append") return;
 
     for (const msg of messages) {
       if (!msg?.message) continue;
+
+      // Self-chat messages can arrive as append during history/sync updates.
+      // Only process append events authored by this account.
+      if (type === "append" && !msg.key?.fromMe) continue;
+
+      const messageId = msg.key?.id;
+      if (messageId && processedMessageIds.has(messageId)) continue;
+      if (messageId) {
+        processedMessageIds.add(messageId);
+        if (processedMessageIds.size > 5000) {
+          processedMessageIds.delete(processedMessageIds.values().next().value);
+        }
+      }
 
       // Preserve the complete original message before command processing.
       cacheRawMessage(msg);
@@ -723,6 +740,7 @@ async function startBot() {
         msg.message.extendedTextMessage?.text || 
         msg.message.imageMessage?.caption || 
         "";
+      console.log(`[WhatsApp] Processing message: fromMe=${Boolean(isFromMe)} jid=${jid} bodyType=${Object.keys(msg.message || {})[0] || "unknown"}`);
 
       // 2. OWNER ACTIONS & NATURAL LANGUAGE COMMAND PROCESSING
       if (isFromMe) {
