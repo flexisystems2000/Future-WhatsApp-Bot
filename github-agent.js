@@ -5,7 +5,7 @@ import { getDeveloperSandbox } from "./developer-workspaces.js";
 
 const MAX_TOOL_ROUNDS = 5;
 const MAX_TOOL_OUTPUT = 2200;
-const MODEL = process.env.GITHUB_AGENT_MODEL || "google/gemini-2.5-flash";
+const MODEL = process.env.GITHUB_AGENT_MODEL || "openai/gpt-6-luna";
 
 function clip(value, max = MAX_TOOL_OUTPUT) {
   const text = String(value ?? "");
