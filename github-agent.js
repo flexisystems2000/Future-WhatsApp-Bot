@@ -232,6 +232,14 @@ export function shouldHandleGitHubIntent(text) {
 }
 
 export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUserId}) {
+  // Baileys can emit our own outgoing DM as an append/sync event. Never
+  // interpret that outgoing response as a fresh GitHub request. Keep
+  // Message Yourself commands working for the bot owner.
+  const normalizeJid = value => String(value || "").trim().toLowerCase().replace(/:\\d+(?=@)/, "");
+  const ownJids = [sock?.user?.id, sock?.user?.lid].map(normalizeJid).filter(Boolean);
+  const isSelfChat = ownJids.includes(normalizeJid(jid));
+  if (msg?.key?.fromMe && !isSelfChat) return false;
+
   if (!shouldHandleGitHubIntent(text)) return false;
   if (jid.endsWith("@g.us")) {
     await sock.sendMessage(jid,{text:"🔒 GitHub development requests are private. Please DM me to work with your GitHub account."},{quoted:msg});
