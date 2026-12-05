@@ -92,8 +92,14 @@ async function executeTool(name, args, context) {
   const token = await getGitHubAccessToken(pool, ownerUserId);
 
   if (name === "list_repositories") {
-    const repos = await githubRequest(token, "/user/repos?per_page=30&sort=updated&visibility=all");
-    return repos.map(r => ({ full_name:r.full_name, private:r.private, default_branch:r.default_branch, description:r.description, updated_at:r.updated_at }));
+    // Return compact repository records so the model can see the complete result
+    // instead of repeatedly requesting the same truncated response.
+    const repos = await githubRequest(token, "/user/repos?per_page=100&sort=updated&visibility=all");
+    return {
+      totalReturned:repos.length,
+      repositories:repos.map(r => ({ full_name:r.full_name, private:r.private })),
+      note:repos.length === 100 ? "GitHub returned the first 100 repositories. Ask for the next page if more are needed." : "All repositories returned by this request."
+    };
   }
 
   if (name === "inspect_repository") {
@@ -453,14 +459,13 @@ async function executePendingToolCalls(pool, task) {
       task.messages.push({
         role:"tool",
         tool_call_id:call.id,
-        content:JSON.stringify({error:"The same tool request was repeated three times. The task has been paused to prevent an endless loop."})
+        content:JSON.stringify({
+          error:"This exact tool request has already returned the same result twice. Do not call it again. Use the earlier tool output already in the conversation and answer the user's request from that data."
+        })
       });
       await updateTask(pool, task, {messages:task.messages});
-      await finishTask(
-        pool, task, "blocked",
-        "I paused this task because the agent repeated the same tool action three times without making progress. Your sandbox files are preserved. Send a new instruction describing what to try differently."
-      );
-      return false;
+      console.warn("[GitHub Agent] Repeated tool request suppressed; asking the model to use the saved result.");
+      return true;
     }
 
     let result;
@@ -477,7 +482,7 @@ async function executePendingToolCalls(pool, task) {
     task.messages.push({
       role:"tool",
       tool_call_id:call.id,
-      content:clip(JSON.stringify(result),MAX_TOOL_OUTPUT)
+      content:clip(JSON.stringify(result),call.function.name === "list_repositories" ? 12000 : MAX_TOOL_OUTPUT)
     });
     await updateTask(pool, task, {
       messages:task.messages,
