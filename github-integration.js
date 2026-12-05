@@ -96,13 +96,27 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
       const reply = [
         "🐙 *CONNECT YOUR GITHUB ACCOUNT*",
         "",
-        "Open this secure link to authorise Future WhatsApp Bot:",
+        "Tap the Connect GitHub button or open this secure link:",
         url,
         "",
         "This one-time link expires in 10 minutes."
       ].join("\n");
-      console.log("[GitHub] Sending plain-text OAuth link to WhatsApp chat.");
-      await sendReply(sock, jid, msg, reply);
+
+      try {
+        // Flexi-Baileys v0.5.11 builds native WhatsApp URL buttons from nativeFlow.
+        await sock.sendMessage(jid, {
+          text: reply,
+          footer: "Future WhatsApp Bot",
+          nativeFlow: [{
+            text: "Connect GitHub",
+            url
+          }]
+        }, { quoted: msg });
+        console.log("[GitHub] Native-flow GitHub URL button sent.");
+      } catch (buttonError) {
+        console.error("[GitHub] Native-flow button failed; sending link fallback:", buttonError?.message || buttonError);
+        await sendReply(sock, jid, msg, reply);
+      }
       return true;
     }
 
