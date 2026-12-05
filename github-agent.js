@@ -337,7 +337,7 @@ export function shouldHandleGitHubIntent(text) {
   if (/^\.github(?:\s|$)/i.test(value)) return /^\.github\s+ask\b/i.test(value);
   return /\b(?:my|this|the)\s+(?:github\s+)?(?:repo|repository|codebase)\b.*\b(?:inspect|check|read|fix|update|change|search|test|build|review|create|download|delete)\b/i.test(value) ||
     /\b(?:github|repository|repo)\b.*\b(?:connect|list|inspect|check|read|fix|update|change|search|test|build|review|create|download|delete|pull request|workflow)\b/i.test(value) ||
-    /\b(?:create|fix|inspect|review|search|test|build|download|delete)\s+(?:(?:a|the|my)\s+)?(?:github\s+)?(?:repo|repository|codebase|file)\b/i.test(value);
+    /\b(?:create|fix|inspect|review|search|test|build|download|delete)\s+(?:(?:a|the|my|this|new|private|public)\s+){0,2}(?:github\s+)?(?:repo|repository|codebase|file)\b/i.test(value);
 }
 
 async function compactTaskHistory(pool, task) {
@@ -735,7 +735,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "Use the available tools for factual repository operations; never pretend a tool ran.",
         "The connected user's GitHub account is private. Never reveal credentials or another user's data.",
         "Inspect only the files needed for the request. Prefer search_repository and read_repository_file over loading whole repositories.",
-        "You can create private repositories, inspect repositories, read files, search code, create or replace files in the private workspace, delete workspace files when explicitly requested, run allowlisted checks, and provide GitHub ZIP/file download links.",
+        "You can create repositories (private by default; public only when explicitly requested), inspect repositories, read files, search code, create or replace files in the private workspace, delete workspace files when explicitly requested, create branches, run allowlisted checks, and provide GitHub ZIP/file download links.",
         "For coding work, prepare the private workspace, inspect relevant files, make focused edits with write_workspace_file only when the user explicitly asks to change code, then run the closest available project check.",
         "Workspace edits are not published. Never claim a change is on GitHub unless the user completed the explicit .github publish confirmation and the push succeeded.",
         "Never delete repositories, change permissions, expose secrets, or run arbitrary shell commands. Only delete individual workspace files when the user explicitly requests deletion.",
