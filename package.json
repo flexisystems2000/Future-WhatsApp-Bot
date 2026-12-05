@@ -9,6 +9,7 @@
   "dependencies": {
     "@google/genai": "^2.0.0",
     "@heyputer/puter.js": "latest",
+    "@vercel/sandbox": "latest",
     "express": "^4.19.2",
     "openai": "^4.28.0",
     "pino": "^9.0.0",
