@@ -215,7 +215,7 @@ function isBotMentioned(sock, msg, text = "") {
 
 // xKiro handles normal conversations; Groq handles advanced reasoning and vision.
 const xkiroApiKey = (process.env.XKIRO_API_KEY || "").trim();
-const XKIRO_CHAT_MODEL = process.env.XKIRO_CHAT_MODEL || "cohere/command-a-reasoning";
+const XKIRO_CHAT_MODEL = process.env.XKIRO_CHAT_MODEL || "qwen/qwen3.8-omni-flash:free";
 const groqApiKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(k => k.trim()).filter(Boolean);
 const GROQ_REASONING_MODEL = process.env.GROQ_REASONING_MODEL || "openai/gpt-oss-120b";
 const GROQ_VISION_MODEL = process.env.GROQ_VISION_MODEL || "qwen/qwen3.8-27b";
@@ -1256,7 +1256,7 @@ async function handlePublicCommands(sock, msg, text, jid, isFromMe) {
     }
 
     menuText += `\n\n🌟 *Core Engines:*
-▫️ *Text:* xKiro Command A Reasoning\n▫️ *Reasoning:* Groq GPT-OSS 120B\n▫️ *Vision:* Groq Qwen 3.8 27B
+▫️ *Text:* xKiro Qwen 3.8 Omni Flash\n▫️ *Reasoning:* Groq GPT-OSS 120B\n▫️ *Vision:* Groq Qwen 3.8 27B
 ▫️ *Images:* Puter AI Engine`;
 
     await sock.sendMessage(jid, { text: menuText }, { quoted: msg });
