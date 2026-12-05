@@ -145,15 +145,16 @@ async function executeTool(name, args, context) {
   if (name === "download_repository_file") {
     const repo = safeRepo(args.repository);
     const filePath = safeRepoPath(args.path);
-    const ref = String(args.ref || "").trim();
-    const query = ref ? "?ref=" + encodeURIComponent(ref) : "";
+    const meta = await githubRequest(token, "/repos/" + repo);
+    const ref = String(args.ref || meta.default_branch || "main").trim();
+    const query = "?ref=" + encodeURIComponent(ref);
     const data = await githubRequest(token, "/repos/" + repo + "/contents/" + filePath.split("/").map(encodeURIComponent).join("/") + query);
     if (Array.isArray(data) || data.type !== "file") throw new Error("That path is not a single file.");
     return {
       repository:repo,
       path:filePath,
       file_name:data.name,
-      download_page:"https://github.com/" + repo + "/blob/" + encodeURIComponent(ref || "HEAD") + "/" + filePath.split("/").map(encodeURIComponent).join("/"),
+      download_page:"https://github.com/" + repo + "/blob/" + encodeURIComponent(ref) + "/" + filePath.split("/").map(encodeURIComponent).join("/"),
       download_url:data.download_url || null,
       note:"Open the GitHub file page while signed in. Use its Download raw file option; private files require repository access."
     };
@@ -224,6 +225,18 @@ async function executeTool(name, args, context) {
     return { written:true, repository:repo, path:filePath, characters:content.length, note:"Changes are only in the user's private sandbox; nothing has been pushed to GitHub." };
   }
 
+  if (name === "create_workspace_branch") {
+    const repo = safeRepo(args.repository);
+    const branch = String(args.branch || "").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}$/.test(branch) || branch.includes("..") || branch.endsWith("/") || branch.endsWith(".") || branch.includes("//")) {
+      throw new Error("Provide a valid Git branch name.");
+    }
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const result = await sandbox.runCommand({cmd:"git",args:["switch","-c",branch],cwd:repoPath,timeoutMs:20000});
+    if (result.exitCode !== 0) throw new Error("Could not create the branch: " + clip(await result.stderr(),500));
+    return { repository:repo, branch, created:true };
+  }
+
   if (name === "delete_workspace_file") {
     const repo = safeRepo(args.repository);
     const filePath = safeRepoPath(args.path);
@@ -291,6 +304,7 @@ const toolDefinitions = [
   {type:"function",function:{name:"search_repository",description:"Search source text in the connected user's isolated sandbox clone.",parameters:{type:"object",properties:{repository:{type:"string"},query:{type:"string"}},required:["repository","query"],additionalProperties:false}}},
   {type:"function",function:{name:"prepare_repository_workspace",description:"Clone or resume a repository in the user's private persistent sandbox.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
   {type:"function",function:{name:"write_workspace_file",description:"Create or replace a file in the user's private sandbox only. Never pushes to GitHub.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"},content:{type:"string"}},required:["repository","path","content"],additionalProperties:false}}},
+  {type:"function",function:{name:"create_workspace_branch",description:"Create and switch to a new Git branch in the private repository workspace.",parameters:{type:"object",properties:{repository:{type:"string"},branch:{type:"string"}},required:["repository","branch"],additionalProperties:false}}},
   {type:"function",function:{name:"delete_workspace_file",description:"Remove a file from the private workspace only. Never deletes a file directly from GitHub; publishing is a separate confirmed action.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
   {type:"function",function:{name:"run_project_check",description:"Run one allowlisted project check in the user's sandbox.",parameters:{type:"object",properties:{repository:{type:"string"},check:{type:"string",enum:["npm test","npm build","npm lint","node syntax check","python tests"]},path:{type:"string"}},required:["repository","check"],additionalProperties:false}}},
   {type:"function",function:{name:"create_pull_request",description:"Create a pull request from an already-pushed branch. Only do this when the user explicitly asks.",parameters:{type:"object",properties:{repository:{type:"string"},title:{type:"string"},head:{type:"string"},base:{type:"string"},body:{type:"string"}},required:["repository","title","head","base"],additionalProperties:false}}}
@@ -323,7 +337,7 @@ export function shouldHandleGitHubIntent(text) {
   if (/^\.github(?:\s|$)/i.test(value)) return /^\.github\s+ask\b/i.test(value);
   return /\b(?:my|this|the)\s+(?:github\s+)?(?:repo|repository|codebase)\b.*\b(?:inspect|check|read|fix|update|change|search|test|build|review|create|download|delete)\b/i.test(value) ||
     /\b(?:github|repository|repo)\b.*\b(?:connect|list|inspect|check|read|fix|update|change|search|test|build|review|create|download|delete|pull request|workflow)\b/i.test(value) ||
-    /\b(?:fix|inspect|review|search|test|build|download|delete)\s+(?:my\s+)?(?:github\s+)?(?:repo|repository|codebase|file)\b/i.test(value);
+    /\b(?:create|fix|inspect|review|search|test|build|download|delete)\s+(?:(?:a|the|my)\s+)?(?:github\s+)?(?:repo|repository|codebase|file)\b/i.test(value);
 }
 
 async function compactTaskHistory(pool, task) {
