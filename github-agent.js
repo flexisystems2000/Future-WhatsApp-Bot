@@ -265,7 +265,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         await sock.sendMessage(jid,{text:answer.slice(0,3500)},{quoted:msg});
         return true;
       }
-      messages.push({role:"assistant",content:message.content || null,tool_calls:message.tool_calls});
+      messages.push({role:"assistant",content:message.content || null,tool_calls:message.tool_calls,...(message.reasoning_details ? {reasoning_details:message.reasoning_details} : {})});
       for (const call of message.tool_calls) {
         let args;
         try { args = JSON.parse(call.function.arguments || "{}"); }
