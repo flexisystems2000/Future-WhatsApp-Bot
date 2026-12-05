@@ -455,6 +455,17 @@ async function executePendingToolCalls(pool, task) {
       leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
     });
 
+    if (repeated >= 5) {
+      task.messages.push({
+        role:"tool",
+        tool_call_id:call.id,
+        content:JSON.stringify({error:"The same tool request was repeated five times despite prior feedback. The task is paused to prevent an endless loop."})
+      });
+      await updateTask(pool, task, {messages:task.messages});
+      await finishTask(pool, task, "blocked",
+        "I paused this task after the agent ignored repeated instructions not to repeat the same tool request. Your saved progress is preserved.");
+      return false;
+    }
     if (repeated >= 3) {
       task.messages.push({
         role:"tool",
