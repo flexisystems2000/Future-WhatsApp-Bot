@@ -211,7 +211,7 @@ async function runModel(messages) {
       const client = new OpenAI({ apiKey: groqAgentKeys[index], baseURL: "https://api.groq.com/openai/v1" });
       const completion = await client.chat.completions.create({
         model: GROQ_AGENT_MODEL, messages, tools: toolDefinitions,
-        tool_choice: "auto", temperature: 0.1, max_tokens: 1400
+        tool_choice: "auto", temperature: 0.1, max_tokens: 1400, reasoning_effort: "high", include_reasoning: false
       });
       console.log(`[GitHub Agent] Completed reasoning/tool request via Groq (${GROQ_AGENT_MODEL}).`);
       return completion;
