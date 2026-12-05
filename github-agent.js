@@ -3,7 +3,9 @@ import path from "node:path";
 import { getGitHubAccessToken } from "./github-integration.js";
 import { getDeveloperSandbox } from "./developer-workspaces.js";
 
-const MAX_TOOL_ROUNDS = 5;
+// Continue multi-step GitHub tasks automatically within the same request.
+// Keep a configurable ceiling so a faulty tool loop cannot run forever.
+const MAX_TOOL_ROUNDS = Math.min(30, Math.max(10, Number.parseInt(process.env.GITHUB_AGENT_MAX_ROUNDS || "20", 10) || 20));
 const MAX_TOOL_OUTPUT = 2200;
 const GROQ_AGENT_MODEL = process.env.GROQ_REASONING_MODEL || process.env.GROQ_AGENT_MODEL || "openai/gpt-oss-120b";
 const groqAgentKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(key => key.trim()).filter(Boolean);
@@ -296,7 +298,17 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         });
       }
     }
-    await sock.sendMessage(jid,{text:"I reached the GitHub task's tool-call limit. The work completed so far is saved in your private sandbox; tell me what to do next."},{quoted:msg});
+    // This is a safety ceiling, not a user-facing continuation step. The
+    // agent has already continued automatically for all permitted rounds.
+    // Preserve the workspace and report the remaining status accurately.
+    console.warn(`[GitHub Agent] Automatic continuation safety ceiling reached after ${MAX_TOOL_ROUNDS} rounds.`);
+    const finalCompletion = await runModel([
+      ...messages,
+      { role:"user", content:"Provide a concise status report based only on the tool results above. Do not call tools. State what is complete, what remains, and that the workspace changes are still private and unpublished." }
+    ]);
+    const finalMessage = finalCompletion.choices?.[0]?.message;
+    const finalAnswer = String(finalMessage?.content || "I continued working automatically, but reached the safety limit for this run. Your sandbox changes are preserved and remain unpublished.").trim();
+    await sock.sendMessage(jid,{text:finalAnswer.slice(0,3500)},{quoted:msg});
     return true;
   } catch (error) {
     console.error("[GitHub Agent] Request failed:",error?.message || error);
