@@ -36,7 +36,7 @@ function bufferJSONReviver(_key, value) {
   }
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const entries = Object.entries(value);
-    if (entries.length && entries.every(([key, item]) => /^\\d+$/.test(key) && typeof item === "number")) {
+    if (entries.length && entries.every(([key, item]) => Number.isInteger(Number(key)) && typeof item === "number")) {
       return Buffer.from(entries.sort((a, b) => Number(a[0]) - Number(b[0])).map(([, item]) => item));
     }
   }
