@@ -246,8 +246,7 @@ async function createAICompletion(messages, { vision = false, reasoning = false,
         model,
         messages,
         ...(useGroq && !vision ? { temperature, reasoning_effort: "high", include_reasoning: false } : {}),
-        ...(!useGroq ? {} : { max_tokens: maxTokens }),
-        ...(!useGroq ? { max_tokens: maxTokens } : {})
+        max_tokens: maxTokens
       });
       if (useGroq) currentGroqKeyIndex = (index + 1) % keys.length;
       console.log(`[AI] Request completed via ${useGroq ? "Groq" : "xKiro"} (${model}; ${vision ? "vision" : reasoning ? "reasoning" : "chat"}).`);
@@ -555,7 +554,7 @@ app.post("/api/pair", async (req, res) => {
   }
 });
 
-// --- Groq Vision & Text Handlers with Key Rotation ---
+// --- xKiro Chat and Groq Vision Handlers ---
 async function callGroqVision(systemPrompt, base64Image, userText) {
   const messages = [
     { role: "system", content: systemPrompt },
