@@ -93,11 +93,16 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
         state
       });
       const url = "https://github.com/login/oauth/authorize?" + params.toString();
-      await sock.sendMessage(jid, {
-        text: "🐙 *CONNECT YOUR GITHUB ACCOUNT*\\n\\nTap the button below to securely authorise Future WhatsApp Bot. The link expires in 10 minutes.",
-        footer: "Future WhatsApp Bot · Secure account connection",
-        templateButtons: [{ index: 1, urlButton: { displayText: "Connect GitHub", url } }]
-      }, { quoted: msg });
+      const reply = [
+        "🐙 *CONNECT YOUR GITHUB ACCOUNT*",
+        "",
+        "Open this secure link to authorise Future WhatsApp Bot:",
+        url,
+        "",
+        "This one-time link expires in 10 minutes."
+      ].join("\n");
+      console.log("[GitHub] Sending plain-text OAuth link to WhatsApp chat.");
+      await sendReply(sock, jid, msg, reply);
       return true;
     }
 
