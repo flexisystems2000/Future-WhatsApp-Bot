@@ -5,6 +5,7 @@ import express from "express";
 import pino from "pino";
 import { Pool } from "pg";
 import { initializeDeveloperWorkspaces, handleDeveloperCommand } from "./developer-workspaces.js";
+import { handleGitHubCommand, handleGitHubCallback } from "./github-integration.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 const app = express();
@@ -816,6 +817,24 @@ async function startBot() {
       }
 
 
+      // GitHub connections are private per-user commands and bypass chat filters.
+      if (text && /^\.github(?:\s|$)/i.test(text.trim())) {
+        try {
+          await handleGitHubCommand({
+            pool,
+            sock,
+            msg,
+            text,
+            jid,
+            ownerUserId: getPromptUserId(msg, jid)
+          });
+        } catch (error) {
+          console.error("[GitHub] Dispatch failed:", error?.message || error);
+          await sock.sendMessage(jid, { text: "❌ GitHub command failed. Please try again." }, { quoted: msg }).catch(() => {});
+        }
+        continue;
+      }
+
       // Developer workspaces are private per-user commands and must bypass chat filters.
       if (text && /^\.dev(?:\s|$)/i.test(text.trim())) {
         try {
@@ -1561,6 +1580,14 @@ async function handleOpenRouterVisionResponse(sock, msg, imageMessage, promptTex
     await sock.sendMessage(jid, { text: "❌ Failed to analyze the image." }, { quoted: msg });
   }
 }
+
+// GitHub OAuth callback: state is one-time, short-lived, and tied to the initiating WhatsApp user.
+app.get("/github/callback", (req, res) => {
+  handleGitHubCallback({ pool, req, res, sock }).catch(error => {
+    console.error("[GitHub] Callback route failed:", error?.message || error);
+    if (!res.headersSent) res.status(500).send("GitHub connection could not be completed. Return to WhatsApp and try again.");
+  });
+});
 
 // Start Express Server & Bot Socket
 app.listen(PORT, async () => {
