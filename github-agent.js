@@ -1,11 +1,16 @@
 import OpenAI from "openai";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { getGitHubAccessToken } from "./github-integration.js";
-import { getDeveloperSandbox } from "./developer-workspaces.js";
+import { getDeveloperSandbox, stopDeveloperSandbox } from "./developer-workspaces.js";
 
-// Continue multi-step GitHub tasks automatically within the same request.
-// Keep a configurable ceiling so a faulty tool loop cannot run forever.
-const MAX_TOOL_ROUNDS = Math.min(30, Math.max(10, Number.parseInt(process.env.GITHUB_AGENT_MAX_ROUNDS || "20", 10) || 20));
+// Each execution handles a bounded chunk, then persists and automatically requeues the task.
+// There is no total task-round limit; repeated identical tool calls are detected separately.
+const MAX_TOOL_ROUNDS_PER_CHUNK = Math.min(8, Math.max(2, Number.parseInt(process.env.GITHUB_AGENT_CHUNK_ROUNDS || "5", 10) || 5));
+const MAX_CHUNK_DURATION_MS = 7 * 60 * 1000;
+const TASK_LEASE_MS = 10 * 60 * 1000;
+const TASK_POLL_MS = 2500;
+const TASK_KEY_PREFIX = "github_agent_task:";
 const MAX_TOOL_OUTPUT = 2200;
 const GROQ_AGENT_MODEL = process.env.GROQ_REASONING_MODEL || process.env.GROQ_AGENT_MODEL || "openai/gpt-oss-120b";
 const groqAgentKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(key => key.trim()).filter(Boolean);
@@ -233,16 +238,321 @@ export function shouldHandleGitHubIntent(text) {
     /\b(?:fix|inspect|review|search|test|build)\s+(?:my\s+)?(?:github\s+)?(?:repo|repository|codebase)\b/i.test(value);
 }
 
+function stableJson(value) {
+  if (Array.isArray(value)) return "[" + value.map(stableJson).join(",") + "]";
+  if (value && typeof value === "object") {
+    return "{" + Object.keys(value).sort().map(key => JSON.stringify(key) + ":" + stableJson(value[key])).join(",") + "}";
+  }
+  return JSON.stringify(value);
+}
+
+async function updateTask(pool, task, patch) {
+  const result = await pool.query(
+    "UPDATE bot_settings SET setting_value = setting_value || $1::jsonb, updated_at = NOW() " +
+    "WHERE setting_key = $2 AND setting_value->>'leaseToken' = $3 RETURNING setting_value",
+    [JSON.stringify(patch), task.key, task.leaseToken]
+  );
+  if (!result.rowCount) throw new Error("The GitHub task lease expired before progress could be saved.");
+  Object.assign(task, result.rows[0].setting_value);
+  return task;
+}
+
+async function claimNextTask(pool) {
+  const leaseToken = randomUUID();
+  const result = await pool.query(
+    "WITH candidate AS (" +
+      " SELECT t.setting_key FROM bot_settings t" +
+      " WHERE t.setting_key LIKE $1 AND (" +
+      "   (t.setting_value->>'status' = 'queued' AND COALESCE(NULLIF(t.setting_value->>'availableAt','')::timestamptz, NOW()) <= NOW())" +
+      "   OR (t.setting_value->>'status' = 'running' AND COALESCE(NULLIF(t.setting_value->>'leaseUntil','')::timestamptz, NOW()) < NOW())" +
+      " )" +
+      " AND NOT EXISTS (" +
+      "   SELECT 1 FROM bot_settings r WHERE r.setting_key LIKE $1" +
+      "   AND r.setting_value->>'status' = 'running'" +
+      "   AND r.setting_value->>'ownerUserId' = t.setting_value->>'ownerUserId'" +
+      "   AND COALESCE(NULLIF(r.setting_value->>'leaseUntil','')::timestamptz, NOW()) > NOW()" +
+      " )" +
+      " ORDER BY COALESCE(NULLIF(t.setting_value->>'createdAt','')::timestamptz, NOW())" +
+      " FOR UPDATE OF t SKIP LOCKED LIMIT 1" +
+      ")" +
+      " UPDATE bot_settings task SET setting_value = task.setting_value || $2::jsonb, updated_at = NOW()" +
+      " FROM candidate WHERE task.setting_key = candidate.setting_key" +
+      " RETURNING task.setting_key, task.setting_value",
+    [TASK_KEY_PREFIX + "%", JSON.stringify({
+      status:"running",
+      leaseToken,
+      leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
+    })]
+  );
+  if (!result.rowCount) return null;
+  return { key:result.rows[0].setting_key, ...result.rows[0].setting_value };
+}
+
+async function claimPendingNotification(pool) {
+  const notificationLeaseToken = randomUUID();
+  const result = await pool.query(
+    "WITH candidate AS (" +
+      " SELECT t.setting_key FROM bot_settings t" +
+      " WHERE t.setting_key LIKE $1" +
+      " AND t.setting_value->>'status' IN ('completed','blocked')" +
+      " AND (" +
+      "   (t.setting_value->>'notificationStatus' = 'pending' AND COALESCE(NULLIF(t.setting_value->>'notificationAvailableAt','')::timestamptz, NOW()) <= NOW())" +
+      "   OR (t.setting_value->>'notificationStatus' = 'sending' AND COALESCE(NULLIF(t.setting_value->>'notificationLeaseUntil','')::timestamptz, NOW()) < NOW())" +
+      " )" +
+      " ORDER BY t.updated_at FOR UPDATE OF t SKIP LOCKED LIMIT 1" +
+      ")" +
+      " UPDATE bot_settings task SET setting_value = task.setting_value || $2::jsonb, updated_at = NOW()" +
+      " FROM candidate WHERE task.setting_key = candidate.setting_key" +
+      " RETURNING task.setting_key, task.setting_value",
+    [TASK_KEY_PREFIX + "%", JSON.stringify({
+      notificationStatus:"sending",
+      notificationLeaseToken,
+      notificationLeaseUntil:new Date(Date.now() + 2 * 60 * 1000).toISOString()
+    })]
+  );
+  if (!result.rowCount) return null;
+  return { key:result.rows[0].setting_key, ...result.rows[0].setting_value };
+}
+
+async function deliverPendingNotification(pool, sock) {
+  const task = await claimPendingNotification(pool);
+  if (!task) return false;
+  try {
+    await sock.sendMessage(task.jid, { text:String(task.finalAnswer || "Your GitHub task has finished.").slice(0,3500) });
+    await pool.query(
+      "UPDATE bot_settings SET setting_value = setting_value || $1::jsonb, updated_at = NOW() " +
+      "WHERE setting_key = $2 AND setting_value->>'notificationLeaseToken' = $3",
+      [JSON.stringify({
+        notificationStatus:"sent",
+        notificationLeaseToken:null,
+        notificationLeaseUntil:null,
+        notificationDeliveredAt:new Date().toISOString()
+      }), task.key, task.notificationLeaseToken]
+    );
+  } catch (error) {
+    console.error("[GitHub Agent] Completion notification failed:", error?.message || error);
+    await pool.query(
+      "UPDATE bot_settings SET setting_value = setting_value || $1::jsonb, updated_at = NOW() " +
+      "WHERE setting_key = $2 AND setting_value->>'notificationLeaseToken' = $3",
+      [JSON.stringify({
+        notificationStatus:"pending",
+        notificationLeaseToken:null,
+        notificationLeaseUntil:null,
+        notificationAvailableAt:new Date(Date.now() + 30000).toISOString(),
+        notificationError:String(error?.message || error).slice(0,500)
+      }), task.key, task.notificationLeaseToken]
+    ).catch(dbError => console.error("[GitHub Agent] Could not reschedule notification:", dbError?.message || dbError));
+  }
+  return true;
+}
+
+function findPendingToolCalls(messages) {
+  for (let index=messages.length-1; index>=0; index--) {
+    const message = messages[index];
+    if (message?.role !== "assistant" || !Array.isArray(message.tool_calls)) continue;
+    return message.tool_calls.filter(call =>
+      !messages.some(item => item?.role === "tool" && item.tool_call_id === call.id)
+    );
+  }
+  return [];
+}
+
+function isPermanentTaskError(error) {
+  const status = Number(error?.status || error?.response?.status || 0);
+  const message = String(error?.message || error || "");
+  return [400,401,403,404].includes(status) ||
+    /not connected|bad credentials|invalid.*token|not configured|missing required/i.test(message);
+}
+
+async function finishTask(pool, task, status, finalAnswer, extra = {}) {
+  await updateTask(pool, task, {
+    ...extra,
+    status,
+    finalAnswer:String(finalAnswer || "").slice(0,3500),
+    notificationStatus:"pending",
+    notificationAvailableAt:new Date().toISOString(),
+    leaseToken:null,
+    leaseUntil:null,
+    finishedAt:new Date().toISOString()
+  });
+}
+
+async function executePendingToolCalls(pool, task) {
+  const pending = findPendingToolCalls(task.messages || []);
+  for (const call of pending) {
+    let args;
+    try { args = JSON.parse(call.function.arguments || "{}"); }
+    catch { args = {}; }
+
+    const signature = call.function.name + ":" + stableJson(args);
+    const repeated = signature === task.lastToolSignature ? Number(task.repeatedToolCount || 0) + 1 : 1;
+    await updateTask(pool, task, {
+      lastToolSignature:signature,
+      repeatedToolCount:repeated,
+      leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
+    });
+
+    if (repeated >= 3) {
+      task.messages.push({
+        role:"tool",
+        tool_call_id:call.id,
+        content:JSON.stringify({error:"The same tool request was repeated three times. The task has been paused to prevent an endless loop."})
+      });
+      await updateTask(pool, task, {messages:task.messages});
+      await finishTask(
+        pool, task, "blocked",
+        "I paused this task because the agent repeated the same tool action three times without making progress. Your sandbox files are preserved. Send a new instruction describing what to try differently."
+      );
+      return false;
+    }
+
+    let result;
+    try {
+      if (call.function.name === "create_pull_request" &&
+          !/\b(create|open|submit|make)\s+(?:a\s+)?(?:pull request|PR)\b/i.test(task.userRequest || "")) {
+        throw new Error("The user has not explicitly requested a pull request.");
+      }
+      result = await executeTool(call.function.name,args,{pool,ownerUserId:task.ownerUserId});
+    } catch (error) {
+      result = {error:String(error?.message || error).slice(0,500)};
+    }
+
+    task.messages.push({
+      role:"tool",
+      tool_call_id:call.id,
+      content:clip(JSON.stringify(result),MAX_TOOL_OUTPUT)
+    });
+    await updateTask(pool, task, {
+      messages:task.messages,
+      leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
+    });
+  }
+  return true;
+}
+
+async function runTaskChunk(pool, task) {
+  const startedAt = Date.now();
+  let rounds = 0;
+  try {
+    while (rounds < MAX_TOOL_ROUNDS_PER_CHUNK && Date.now() - startedAt < MAX_CHUNK_DURATION_MS) {
+      if (!await executePendingToolCalls(pool, task)) return;
+
+      const completion = await runModel(task.messages);
+      const message = completion.choices?.[0]?.message;
+      if (!message) throw new Error("The GitHub agent returned an empty response.");
+
+      if (!message.tool_calls?.length) {
+        const answer = String(message.content || "I couldn't complete that GitHub request.").trim();
+        await finishTask(pool, task, "completed", answer, {
+          messages:task.messages,
+          roundsCompleted:Number(task.roundsCompleted || 0) + rounds
+        });
+        return;
+      }
+
+      task.messages.push({
+        role:"assistant",
+        content:message.content || null,
+        tool_calls:message.tool_calls,
+        ...(message.reasoning_details ? {reasoning_details:message.reasoning_details} : {})
+      });
+      await updateTask(pool, task, {
+        messages:task.messages,
+        leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
+      });
+
+      if (!await executePendingToolCalls(pool, task)) return;
+      rounds++;
+      await updateTask(pool, task, {
+        roundsCompleted:Number(task.roundsCompleted || 0) + 1,
+        leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
+      });
+    }
+
+    // Persist the entire conversation/tool state before releasing the lease.
+    // The next worker pass resumes this exact task in the same named sandbox.
+    await updateTask(pool, task, {
+      status:"queued",
+      availableAt:new Date(Date.now() + 2000).toISOString(),
+      leaseToken:null,
+      leaseUntil:null,
+      lastError:null
+    });
+    console.log("[GitHub Agent] Task " + task.key + " saved and queued for automatic continuation.");
+  } finally {
+    try {
+      await stopDeveloperSandbox(pool, task.ownerUserId);
+    } catch (error) {
+      console.warn("[GitHub Agent] Sandbox snapshot/stop after execution chunk failed:", error?.message || error);
+    }
+  }
+}
+
+async function processClaimedTask(pool, task) {
+  try {
+    await runTaskChunk(pool, task);
+  } catch (error) {
+    const retryCount = Number(task.retryCount || 0) + 1;
+    const detail = String(error?.message || error).slice(0,700);
+    console.error("[GitHub Agent] Task " + task.key + " execution failed:", detail);
+    if (isPermanentTaskError(error)) {
+      await finishTask(pool, task, "blocked",
+        "I couldn't continue this GitHub task because access or configuration needs attention: " + detail +
+        ". Your sandbox files and saved progress are preserved.");
+    } else {
+      const delayMs = Math.min(5 * 60 * 1000, 5000 * (2 ** Math.min(retryCount - 1, 6)));
+      await updateTask(pool, task, {
+        status:"queued",
+        retryCount,
+        availableAt:new Date(Date.now() + delayMs).toISOString(),
+        lastError:detail,
+        leaseToken:null,
+        leaseUntil:null
+      }).catch(saveError => console.error("[GitHub Agent] Could not reschedule task:", saveError?.message || saveError));
+      console.warn("[GitHub Agent] Task " + task.key + " will retry automatically in " + Math.round(delayMs/1000) + " seconds.");
+    }
+  }
+}
+
+let githubAgentWorkerStarted = false;
+let githubAgentWorkerBusy = false;
+
+export function startGitHubAgentWorker({pool,getSocket}) {
+  if (githubAgentWorkerStarted) return;
+  githubAgentWorkerStarted = true;
+
+  const tick = async () => {
+    if (githubAgentWorkerBusy) return;
+    const activeSocket = getSocket?.();
+    if (!activeSocket) {
+      setTimeout(tick,TASK_POLL_MS);
+      return;
+    }
+
+    githubAgentWorkerBusy = true;
+    try {
+      await deliverPendingNotification(pool,activeSocket);
+      const task = await claimNextTask(pool);
+      if (task) await processClaimedTask(pool,task);
+    } catch (error) {
+      console.error("[GitHub Agent] Queue worker cycle failed:", error?.message || error);
+    } finally {
+      githubAgentWorkerBusy = false;
+      setTimeout(tick,TASK_POLL_MS);
+    }
+  };
+
+  console.log("[GitHub Agent] Durable continuation worker started.");
+  tick();
+}
+
 export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUserId}) {
-  // Baileys can emit our own outgoing DM as an append/sync event. Never
-  // interpret that outgoing response as a fresh GitHub request. Keep
-  // Message Yourself commands working for the bot owner.
-  const normalizeJid = value => String(value || "").trim().toLowerCase().replace(/:\\d+(?=@)/, "");
+  const normalizeJid = value => String(value || "").trim().toLowerCase().replace(/:\d+(?=@)/, "");
   const ownJids = [sock?.user?.id, sock?.user?.lid].map(normalizeJid).filter(Boolean);
   const isSelfChat = ownJids.includes(normalizeJid(jid));
   if (msg?.key?.fromMe && !isSelfChat) return false;
-
   if (!shouldHandleGitHubIntent(text)) return false;
+
   if (jid.endsWith("@g.us")) {
     await sock.sendMessage(jid,{text:"🔒 GitHub development requests are private. Please DM me to work with your GitHub account."},{quoted:msg});
     return true;
@@ -251,6 +561,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
     await sock.sendMessage(jid,{text:"I couldn't identify your WhatsApp account safely."},{quoted:msg});
     return true;
   }
+
   try {
     await getGitHubAccessToken(pool,ownerUserId);
     const userRequest = String(text).replace(/^\.github\s+ask\s*/i,"").trim();
@@ -264,55 +575,41 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "Sandbox edits are not published. Never claim a change is on GitHub unless a publish operation actually succeeded.",
         "Do not delete repositories, change permissions, expose secrets, or run arbitrary shell commands.",
         "Ask before creating a pull request unless the user explicitly requested one.",
+        "Continue automatically across execution chunks. The task state is saved in Neon and the same private Vercel Sandbox is resumed after each chunk or service restart.",
+        "Do not ask the user to send a continue command. Continue until the task is complete or a genuine blocker is reached.",
         "Keep tool outputs concise and explain any checks that could not be run."
       ].join("\n")},
       {role:"user",content:userRequest}
     ];
-    for (let round=0;round<MAX_TOOL_ROUNDS;round++) {
-      const completion = await runModel(messages);
-      const message = completion.choices?.[0]?.message;
-      if (!message) throw new Error("The GitHub agent returned an empty response.");
-      if (!message.tool_calls?.length) {
-        const answer = String(message.content || "I couldn't complete that GitHub request.").trim();
-        await sock.sendMessage(jid,{text:answer.slice(0,3500)},{quoted:msg});
-        return true;
-      }
-      messages.push({role:"assistant",content:message.content || null,tool_calls:message.tool_calls,...(message.reasoning_details ? {reasoning_details:message.reasoning_details} : {})});
-      for (const call of message.tool_calls) {
-        let args;
-        try { args = JSON.parse(call.function.arguments || "{}"); }
-        catch { args = {}; }
-        let result;
-        try {
-          if (call.function.name === "create_pull_request" && !/\\b(create|open|submit)\\s+(?:a\\s+)?pull request\\b/i.test(userRequest)) {
-          throw new Error("The user has not explicitly requested a pull request.");
-        }
-        result = await executeTool(call.function.name,args,{pool,ownerUserId});
-        } catch (error) {
-          result = {error:String(error?.message || error).slice(0,500)};
-        }
-        messages.push({
-          role:"tool",
-          tool_call_id:call.id,
-          content:clip(JSON.stringify(result),MAX_TOOL_OUTPUT)
-        });
-      }
-    }
-    // This is a safety ceiling, not a user-facing continuation step. The
-    // agent has already continued automatically for all permitted rounds.
-    // Preserve the workspace and report the remaining status accurately.
-    console.warn(`[GitHub Agent] Automatic continuation safety ceiling reached after ${MAX_TOOL_ROUNDS} rounds.`);
-    const finalCompletion = await runModel([
-      ...messages,
-      { role:"user", content:"Provide a concise status report based only on the tool results above. Do not call tools. State what is complete, what remains, and that the workspace changes are still private and unpublished." }
-    ]);
-    const finalMessage = finalCompletion.choices?.[0]?.message;
-    const finalAnswer = String(finalMessage?.content || "I continued working automatically, but reached the safety limit for this run. Your sandbox changes are preserved and remain unpublished.").trim();
-    await sock.sendMessage(jid,{text:finalAnswer.slice(0,3500)},{quoted:msg});
+
+    const taskId = randomUUID();
+    const task = {
+      ownerUserId,
+      jid,
+      userRequest,
+      messages,
+      status:"queued",
+      retryCount:0,
+      roundsCompleted:0,
+      availableAt:new Date().toISOString(),
+      createdAt:new Date().toISOString(),
+      notificationStatus:"none",
+      lastToolSignature:null,
+      repeatedToolCount:0
+    };
+    await pool.query(
+      "INSERT INTO bot_settings (setting_key,setting_value) VALUES ($1,$2::jsonb)",
+      [TASK_KEY_PREFIX + taskId,JSON.stringify(task)]
+    );
+
+    await sock.sendMessage(jid,{
+      text:"🧑‍💻 Your GitHub task has been queued. I’ll keep working automatically, save progress in Neon, and resume the same private sandbox between execution chunks. I’ll message you when it’s complete or if a real blocker needs your attention."
+    },{quoted:msg}).catch(error => console.warn("[GitHub Agent] Could not send task-start notice:",error?.message || error));
+    console.log("[GitHub Agent] Queued durable task " + TASK_KEY_PREFIX + taskId + ".");
     return true;
   } catch (error) {
-    console.error("[GitHub Agent] Request failed:",error?.message || error);
-    await sock.sendMessage(jid,{text:"❌ GitHub assistant error: " + String(error?.message || error).slice(0,350)},{quoted:msg});
+    console.error("[GitHub Agent] Could not queue request:",error?.message || error);
+    await sock.sendMessage(jid,{text:"❌ GitHub assistant could not start: " + String(error?.message || error).slice(0,350)},{quoted:msg}).catch(() => {});
     return true;
   }
 }
