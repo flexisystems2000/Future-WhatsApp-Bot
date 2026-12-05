@@ -997,7 +997,6 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
 /**
  * Public Commands Handler (.imagine, .image, .menu, .unmute)
  */
-async function handlePublicCommands(sock, msg, text, jid, isFromMe) {
 async function handlePromptCommand(sock, msg, text, jid) {
   const userId = getPromptUserId(msg, jid);
   if (!userId) {
@@ -1057,6 +1056,8 @@ async function handlePromptCommand(sock, msg, text, jid) {
   return true;
 }
 
+
+async function handlePublicCommands(sock, msg, text, jid, isFromMe) {
   const command = text.trim().toLowerCase();
 
   if (command === ".menu" || command === ".help") {
@@ -1068,6 +1069,7 @@ async function handlePromptCommand(sock, msg, text, jid) {
 🎨 *Public Commands:*
 ▫️ \`.imagine [prompt]\` - Generate image via Puter AI
 ▫️ \`.unmute\` - Unmute bot in this chat
+▫️ \`.prompt [instructions]\` - Personalise your AI
 ▫️ \`.menu\` - Display available commands`;
 
     if (isFromMe) {
