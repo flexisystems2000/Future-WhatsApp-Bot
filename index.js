@@ -1631,8 +1631,11 @@ async function handleAIResponse(sock, msg, text, jid) {
       await sock.sendMessage(jid, { text: cleanText }, { quoted: msg });
     }
   } catch (err) {
-    console.error("OpenRouter Gemini error:", err);
+    console.error("[AI] Text response failed:", err?.message || err);
     await sock.sendPresenceUpdate('paused', jid).catch(() => {});
+    if (/AI providers are not configured/i.test(String(err?.message || ""))) {
+      await sock.sendMessage(jid, { text: "⚙️ AI is not configured yet. The bot administrator needs to add GROQ_API_KEY and XKIRO_API_KEY in Render." }, { quoted: msg }).catch(() => {});
+    }
   }
 }
 
@@ -1676,9 +1679,12 @@ async function handleOpenRouterVisionResponse(sock, msg, imageMessage, promptTex
       await sock.sendMessage(jid, { text: responseText }, { quoted: msg });
     }
   } catch (err) {
-    console.error("OpenRouter Vision error:", err);
+    console.error("[AI Vision] Image response failed:", err?.message || err);
     await sock.sendPresenceUpdate('paused', jid).catch(() => {});
-    await sock.sendMessage(jid, { text: "❌ Failed to analyze the image." }, { quoted: msg });
+    const detail = /AI providers are not configured/i.test(String(err?.message || ""))
+      ? "Image analysis is not configured yet. The bot administrator needs to add XKIRO_API_KEY in Render."
+      : "WhatsApp did not provide the image media key. Please resend the image as a normal photo.";
+    await sock.sendMessage(jid, { text: "❌ " + detail }, { quoted: msg });
   }
 }
 
