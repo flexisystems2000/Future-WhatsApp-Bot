@@ -6,6 +6,7 @@ import pino from "pino";
 import { Pool } from "pg";
 import { initializeDeveloperWorkspaces, handleDeveloperCommand } from "./developer-workspaces.js";
 import { handleGitHubCommand, handleGitHubCallback } from "./github-integration.js";
+import { buildContextMessages, mergeConversationSummary } from "./context-manager.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 const app = express();
@@ -566,8 +567,23 @@ async function callOpenRouterChatWithHistory(systemPrompt, jid, userText) {
 
   history.push({ role: "user", content: userText });
 
+  // Keep a rolling, per-chat summary in Neon while sending only recent turns
+  // to the model. This prevents long conversations from exhausting prompt limits.
+  const summaryKey = "conversation_summary:" + jid;
+  const summaryResult = await pool.query(
+    "SELECT setting_value FROM bot_settings WHERE setting_key = $1",
+    [summaryKey]
+  );
+  let conversationSummary = summaryResult.rows[0]?.setting_value?.summary || "";
+
   if (history.length > MAX_HISTORY_LENGTH) {
-    history.splice(0, history.length - MAX_HISTORY_LENGTH);
+    const olderMessages = history.splice(0, history.length - MAX_HISTORY_LENGTH);
+    conversationSummary = mergeConversationSummary(conversationSummary, olderMessages);
+    await pool.query(
+      "INSERT INTO bot_settings (setting_key, setting_value) VALUES ($1, $2::jsonb) " +
+      "ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()",
+      [summaryKey, JSON.stringify({ summary: conversationSummary })]
+    );
   }
   await persistChatHistory(jid, history);
 
@@ -580,10 +596,12 @@ async function callOpenRouterChatWithHistory(systemPrompt, jid, userText) {
         baseURL: "https://openrouter.ai/api/v1"
       });
 
-      const messagesPayload = [
-        { role: "system", content: systemPrompt },
-        ...history
-      ];
+      const messagesPayload = buildContextMessages({
+        systemPrompt,
+        conversationSummary,
+        history,
+        maxChars: Number(process.env.AI_CONTEXT_MAX_CHARS) || 24000
+      });
 
       const completion = await openrouter.chat.completions.create({
         model: "google/gemini-2.5-flash",
