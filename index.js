@@ -1,4 +1,4 @@
-import makeWASocket, { initAuthCreds, DisconnectReason, downloadContentFromMessage } from "@musteqeem/baileys";
+import makeWASocket, { initAuthCreds, proto, DisconnectReason, downloadContentFromMessage } from "@musteqeem/baileys";
 import OpenAI from "openai";
 import { init as initPuter } from "@heyputer/puter.js/src/init.cjs";
 import express from "express";
@@ -37,7 +37,11 @@ async function initPostgresAuthState(sessionId = "default") {
     async get(type, ids) {
       if (!ids?.length) return {};
       const result = await pool.query("SELECT key_id, payload FROM bot_auth_keys WHERE session_id = $1 AND key_type = $2 AND key_id = ANY($3::text[])", [sessionId, type, ids.map(String)]);
-      return Object.fromEntries(result.rows.map(row => [row.key_id, decryptPayload(row.payload)]));
+      return Object.fromEntries(result.rows.map(row => {
+        let value = decryptPayload(row.payload);
+        if (type === "app-state-sync-key" && value) value = proto.Message.AppStateSyncKeyData.fromObject(value);
+        return [row.key_id, value];
+      }));
     },
     async set(data) {
       const client = await pool.connect();
