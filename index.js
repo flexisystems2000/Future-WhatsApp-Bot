@@ -797,9 +797,8 @@ async function startBot() {
       // Channel JIDs use the @newsletter suffix and must never reach commands or AI.
       if (typeof jid === "string" && jid.endsWith("@newsletter")) continue;
       const isFromMe = msg.key.fromMe;
-      // Never feed the bot account's own outgoing messages back into the AI pipeline.
-      // This prevents WhatsApp append/sync echoes from creating an infinite reply loop.
-      if (isFromMe) continue;
+      // Do not discard self-chat messages here: the owner-command handler below
+      // must be allowed to process commands such as .menu before self messages exit.
       // WhatsApp may address Message Yourself using either the account's
       // phone-number JID or its linked-device LID. Compare normalized JIDs
       // instead of using a substring check, which can miss LID self-chats.
