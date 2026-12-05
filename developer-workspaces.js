@@ -28,15 +28,9 @@ function sandboxAuth(config) {
 }
 
 export async function initializeDeveloperWorkspaces(pool) {
-  await pool.query(
-    "CREATE TABLE IF NOT EXISTS developer_workspaces (" +
-    "owner_user_id TEXT PRIMARY KEY, " +
-    "sandbox_name TEXT NOT NULL UNIQUE, " +
-    "status TEXT NOT NULL DEFAULT 'active', " +
-    "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), " +
-    "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), " +
-    "last_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
-  );
+  // The runtime database role is intentionally not allowed to create schema objects.
+  // The table is provisioned by the database owner; this only verifies access.
+  await pool.query("SELECT owner_user_id FROM public.developer_workspaces LIMIT 0");
 }
 
 async function getWorkspaceRecord(pool, ownerUserId) {
