@@ -213,43 +213,51 @@ function isBotMentioned(sock, msg, text = "") {
   return mentionMatchesBot || mentionsFuture;
 }
 
-// Groq handles all AI inference: chat, advanced reasoning, and vision.
+// xKiro handles normal conversations; Groq handles advanced reasoning and vision.
+const xkiroApiKey = (process.env.XKIRO_API_KEY || "").trim();
+const XKIRO_CHAT_MODEL = process.env.XKIRO_CHAT_MODEL || "cohere/command-a-reasoning";
 const groqApiKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(k => k.trim()).filter(Boolean);
-const GROQ_CHAT_MODEL = process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-20b";
 const GROQ_REASONING_MODEL = process.env.GROQ_REASONING_MODEL || "openai/gpt-oss-120b";
 const GROQ_VISION_MODEL = process.env.GROQ_VISION_MODEL || "qwen/qwen3.8-27b";
 let currentGroqKeyIndex = 0;
 
-function makeAIClient(apiKey) {
-  return new OpenAI({ apiKey, baseURL: "https://api.groq.com/openai/v1" });
+function makeAIClient(apiKey, baseURL) {
+  return new OpenAI({ apiKey, baseURL });
 }
 
 async function createAICompletion(messages, { vision = false, reasoning = false, maxTokens = 500, temperature = 0.7 } = {}) {
-  if (!groqApiKeys.length) {
-    throw new Error("Groq AI is not configured. Add GROQ_API_KEY (or GROQ_API_KEYS) to Render.");
+  const useGroq = vision || reasoning;
+  if (useGroq && !groqApiKeys.length) {
+    throw new Error("AI providers are not configured. Add GROQ_API_KEY (or GROQ_API_KEYS) to Render for reasoning and vision.");
   }
-  const model = vision ? GROQ_VISION_MODEL : reasoning ? GROQ_REASONING_MODEL : GROQ_CHAT_MODEL;
+  if (!useGroq && !xkiroApiKey) {
+    throw new Error("AI providers are not configured. Add XKIRO_API_KEY to Render for normal conversations.");
+  }
+
+  const model = vision ? GROQ_VISION_MODEL : reasoning ? GROQ_REASONING_MODEL : XKIRO_CHAT_MODEL;
+  const baseURL = useGroq ? "https://api.groq.com/openai/v1" : "https://api.xkiro.com/v1";
+  const keys = useGroq ? groqApiKeys : [xkiroApiKey];
   let lastError;
-  for (let attempt = 0; attempt < groqApiKeys.length; attempt++) {
-    const index = (currentGroqKeyIndex + attempt) % groqApiKeys.length;
+  for (let attempt = 0; attempt < keys.length; attempt++) {
+    const index = useGroq ? (currentGroqKeyIndex + attempt) % keys.length : 0;
     try {
-      const client = makeAIClient(groqApiKeys[index]);
+      const client = makeAIClient(keys[index], baseURL);
       const completion = await client.chat.completions.create({
         model,
         messages,
-        temperature,
-        max_tokens: maxTokens,
-        ...(vision ? {} : { reasoning_effort: reasoning ? "high" : "medium", include_reasoning: false })
+        ...(useGroq && !vision ? { temperature, reasoning_effort: "high", include_reasoning: false } : {}),
+        ...(!useGroq ? {} : { max_tokens: maxTokens }),
+        ...(!useGroq ? { max_tokens: maxTokens } : {})
       });
-      currentGroqKeyIndex = (index + 1) % groqApiKeys.length;
-      console.log(`[AI] Request completed via Groq (${model}; ${vision ? "vision" : reasoning ? "reasoning" : "chat"}).`);
+      if (useGroq) currentGroqKeyIndex = (index + 1) % keys.length;
+      console.log(`[AI] Request completed via ${useGroq ? "Groq" : "xKiro"} (${model}; ${vision ? "vision" : reasoning ? "reasoning" : "chat"}).`);
       return completion;
     } catch (error) {
       lastError = error;
-      console.error(`[AI] Groq request failed (${model}):`, error?.message || error);
+      console.error(`[AI] ${useGroq ? "Groq" : "xKiro"} request failed (${model}):`, error?.message || error);
     }
   }
-  throw lastError || new Error("All configured Groq API keys failed.");
+  throw lastError || new Error(`All configured ${useGroq ? "Groq" : "xKiro"} requests failed.`);
 }
 
 // 2. Initialize Puter for Image Generation
@@ -1615,13 +1623,13 @@ async function handleAIResponse(sock, msg, text, jid) {
     console.error("[AI] Text response failed:", err?.message || err);
     await sock.sendPresenceUpdate('paused', jid).catch(() => {});
     if (/AI providers are not configured/i.test(String(err?.message || ""))) {
-      await sock.sendMessage(jid, { text: "⚙️ AI is not configured yet. The bot administrator needs to add GROQ_API_KEY in Render." }, { quoted: msg }).catch(() => {});
+      await sock.sendMessage(jid, { text: "⚙️ AI is not configured yet. The bot administrator needs to add XKIRO_API_KEY in Render." }, { quoted: msg }).catch(() => {});
     }
   }
 }
 
 /**
- * Groq Vision Handler for Incoming Customer Images
+ * Groq Vision Handler for Incoming Images
  */
 async function handleGroqVisionResponse(sock, msg, imageMessage, promptText, jid) {
   try {
