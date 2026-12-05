@@ -145,6 +145,11 @@ async function executeTool(name, args, context) {
     const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
     const absolutePath = path.posix.join(repoPath, filePath);
     await sandbox.writeFiles([{ path:absolutePath, content:Buffer.from(content, "utf8") }]);
+    await pool.query(
+      "INSERT INTO bot_settings (setting_key, setting_value) VALUES ($1, $2::jsonb) " +
+      "ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()",
+      ["github_agent_workspace:" + ownerUserId, JSON.stringify({ repository:repo, repoPath, updatedAt:new Date().toISOString() })]
+    );
     return { written:true, repository:repo, path:filePath, characters:content.length, note:"Changes are only in the user's private sandbox; nothing has been pushed to GitHub." };
   }
 
@@ -282,6 +287,84 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
   } catch (error) {
     console.error("[GitHub Agent] Request failed:",error?.message || error);
     await sock.sendMessage(jid,{text:"❌ GitHub assistant error: " + String(error?.message || error).slice(0,350)},{quoted:msg});
+    return true;
+  }
+}
+
+export async function handleGitHubPublishCommand({pool,sock,msg,text,jid,ownerUserId}) {
+  const command=String(text || "").trim();
+  if (!/^\\.github\\s+publish(?:\\s|$)/i.test(command)) return false;
+  if (jid.endsWith("@g.us")) {
+    await sock.sendMessage(jid,{text:"🔒 Publishing GitHub changes is private. Please DM me."},{quoted:msg});
+    return true;
+  }
+  if (!ownerUserId) {
+    await sock.sendMessage(jid,{text:"I couldn't identify your WhatsApp account safely."},{quoted:msg});
+    return true;
+  }
+  try {
+    const stateKey="github_agent_workspace:"+ownerUserId;
+    const stateResult=await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1",[stateKey]);
+    const state=stateResult.rows[0]?.setting_value;
+    if (!state?.repository || !state?.repoPath) {
+      await sock.sendMessage(jid,{text:"There are no GitHub sandbox changes ready to publish. Ask me to edit a repository first."},{quoted:msg});
+      return true;
+    }
+    const {sandbox}=await getDeveloperSandbox(pool,ownerUserId);
+    const repoPath=state.repoPath;
+    const status=await sandbox.runCommand({cmd:"git",args:["status","--short"],cwd:repoPath});
+    const statusText=String(await status.stdout()).trim();
+    if (!statusText) {
+      await sock.sendMessage(jid,{text:"Your sandbox repository has no changes to publish."},{quoted:msg});
+      return true;
+    }
+    const confirm=/^\\.github\\s+publish\\s+confirm$/i.test(command);
+    const pendingKey="github_publish_confirmation:"+ownerUserId;
+    if (!confirm) {
+      const diff=await sandbox.runCommand({cmd:"git",args:["diff","--stat"],cwd:repoPath});
+      const diffText=String(await diff.stdout()).trim();
+      await pool.query(
+        "INSERT INTO bot_settings (setting_key,setting_value) VALUES ($1,$2::jsonb) " +
+        "ON CONFLICT (setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=NOW()",
+        [pendingKey,JSON.stringify({repository:state.repository,repoPath,expiresAt:Date.now()+10*60*1000})]
+      );
+      await sock.sendMessage(jid,{text:[
+        "📝 GITHUB PUBLISH REVIEW",
+        "Repository: "+state.repository,
+        "Changed files:",
+        statusText.slice(0,1400),
+        diffText ? "\\nChange summary:\\n"+diffText.slice(0,1000) : "",
+        "",
+        "Nothing has been pushed yet. Review the changes in your sandbox, then send:",
+        ".github publish confirm",
+        "This confirmation expires in 10 minutes."
+      ].filter(Boolean).join("\\n")},{quoted:msg});
+      return true;
+    }
+    const pendingResult=await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1",[pendingKey]);
+    const pending=pendingResult.rows[0]?.setting_value;
+    if (!pending || pending.repository!==state.repository || Number(pending.expiresAt)<Date.now()) {
+      await pool.query("DELETE FROM bot_settings WHERE setting_key=$1",[pendingKey]);
+      await sock.sendMessage(jid,{text:"Your publish confirmation is missing or expired. Send .github publish to review the current changes again."},{quoted:msg});
+      return true;
+    }
+    const token=await getGitHubAccessToken(pool,ownerUserId);
+    const branch="fwb/ai-updates-"+Date.now();
+    const env=gitEnvironment(token);
+    const checkout=await sandbox.runCommand({cmd:"git",args:["checkout","-b",branch],cwd:repoPath});
+    if(checkout.exitCode!==0) throw new Error("Could not create a publish branch: "+clip(await checkout.stderr(),500));
+    const add=await sandbox.runCommand({cmd:"git",args:["add","-A"],cwd:repoPath});
+    if(add.exitCode!==0) throw new Error("Could not stage changes: "+clip(await add.stderr(),500));
+    const commit=await sandbox.runCommand({cmd:"git",args:["commit","-m","Apply AI-assisted repository updates"],cwd:repoPath});
+    if(commit.exitCode!==0) throw new Error("Could not create commit: "+clip(await commit.stderr(),500));
+    const push=await sandbox.runCommand({cmd:"git",args:["push","-u","origin",branch],cwd:repoPath,env,timeoutMs:120000});
+    if(push.exitCode!==0) throw new Error("GitHub push failed: "+clip(await push.stderr(),600));
+    await pool.query("DELETE FROM bot_settings WHERE setting_key=$1",[pendingKey]);
+    await sock.sendMessage(jid,{text:"✅ Changes pushed to GitHub.\\nRepository: "+state.repository+"\\nBranch: "+branch+"\\n\\nYou can now ask me to open a pull request from this branch."},{quoted:msg});
+    return true;
+  } catch(error) {
+    console.error("[GitHub Agent] Publish failed:",error?.message || error);
+    await sock.sendMessage(jid,{text:"❌ Publish failed: "+String(error?.message || error).slice(0,400)},{quoted:msg});
     return true;
   }
 }
