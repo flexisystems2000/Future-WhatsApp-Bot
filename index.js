@@ -742,6 +742,23 @@ async function startBot() {
     printQRInTerminal: false
   });
 
+  // Remember message IDs created by this bot. Baileys can replay our own
+  // outgoing messages as append events (including in Message Yourself).
+  // Those echoes must never be fed back into command or AI handlers.
+  const outgoingMessageIds = new Set();
+  const originalSendMessage = sock.sendMessage.bind(sock);
+  sock.sendMessage = async (...args) => {
+    const sent = await originalSendMessage(...args);
+    const sentId = sent?.key?.id;
+    if (sentId) {
+      outgoingMessageIds.add(sentId);
+      if (outgoingMessageIds.size > 10000) {
+        outgoingMessageIds.delete(outgoingMessageIds.values().next().value);
+      }
+    }
+    return sent;
+  };
+
   sock.ev.on("creds.update", () => {
     saveCreds().catch(error => console.error("[Auth DB] creds.update handler failed:", error));
   });
@@ -781,6 +798,12 @@ async function startBot() {
       if (type === "append" && !msg.key?.fromMe) continue;
 
       const messageId = msg.key?.id;
+
+      // Drop echoes of messages sent through this socket before any command
+      // routing. This includes replies sent in Self-Chat, while preserving
+      // genuine owner-authored Self-Chat commands.
+      if (messageId && outgoingMessageIds.has(messageId)) continue;
+
       if (messageId && processedMessageIds.has(messageId)) continue;
       if (messageId) {
         processedMessageIds.add(messageId);
