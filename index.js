@@ -6,6 +6,7 @@ import pino from "pino";
 import { Pool } from "pg";
 import { initializeDeveloperWorkspaces, handleDeveloperCommand } from "./developer-workspaces.js";
 import { handleGitHubCommand, handleGitHubCallback } from "./github-integration.js";
+import { handleVercelCommand, handleVercelCallback } from "./vercel-integration.js";
 import { handleGitHubAgentRequest, shouldHandleGitHubIntent, startGitHubAgentWorker } from "./github-agent.js";
 import { buildContextMessages, mergeConversationSummary } from "./context-manager.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
@@ -923,6 +924,24 @@ async function startBot() {
         continue;
       }
 
+      // Vercel account commands are private per-user commands and must bypass chat filters.
+      if (text && /^\.vercel(?:\s|$)/i.test(text.trim())) {
+        try {
+          await handleVercelCommand({
+            pool,
+            sock,
+            msg,
+            text,
+            jid,
+            ownerUserId: getPromptUserId(msg, jid)
+          });
+        } catch (error) {
+          console.error("[Vercel] Dispatch failed:", error?.message || error);
+          await sock.sendMessage(jid, { text: "❌ Vercel command failed. Please try again." }, { quoted: msg }).catch(() => {});
+        }
+        continue;
+      }
+
       // Developer workspaces are private per-user commands and must bypass chat filters.
       if (text && /^\.dev(?:\s|$)/i.test(text.trim())) {
         try {
@@ -1691,6 +1710,14 @@ app.get("/github/callback", (req, res) => {
   handleGitHubCallback({ pool, req, res, sock }).catch(error => {
     console.error("[GitHub] Callback route failed:", error?.message || error);
     if (!res.headersSent) res.status(500).send("GitHub connection could not be completed. Return to WhatsApp and try again.");
+  });
+});
+
+// Vercel integration callback: the one-time state links the installation to its WhatsApp user.
+app.get("/vercel/callback", (req, res) => {
+  handleVercelCallback({ pool, req, res, sock }).catch(error => {
+    console.error("[Vercel] Callback route failed:", error?.message || error);
+    if (!res.headersSent) res.status(500).send("Vercel connection could not be completed. Return to WhatsApp and try again.");
   });
 });
 
