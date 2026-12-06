@@ -6,7 +6,7 @@ import pino from "pino";
 import { Pool } from "pg";
 import { initializeDeveloperWorkspaces, handleDeveloperCommand } from "./developer-workspaces.js";
 import { handleGitHubCommand, handleGitHubCallback } from "./github-integration.js";
-import { handleGitHubAgentRequest, handleGitHubPublishCommand, shouldHandleGitHubIntent, startGitHubAgentWorker } from "./github-agent.js";
+import { handleGitHubAgentRequest, shouldHandleGitHubIntent, startGitHubAgentWorker } from "./github-agent.js";
 import { buildContextMessages, mergeConversationSummary } from "./context-manager.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
@@ -901,24 +901,6 @@ async function startBot() {
         } catch (error) {
           console.error("[GitHub Agent] Dispatch failed:", error?.message || error);
           await sock.sendMessage(jid, { text: "❌ GitHub assistant failed. Please try again." }, { quoted: msg }).catch(() => {});
-        }
-        continue;
-      }
-
-      // Publishing is a separate, explicit two-step confirmation.
-      if (text && /^\.github\s+publish(?:\s|$)/i.test(text.trim())) {
-        try {
-          await handleGitHubPublishCommand({
-            pool,
-            sock,
-            msg,
-            text,
-            jid,
-            ownerUserId: getPromptUserId(msg, jid)
-          });
-        } catch (error) {
-          console.error("[GitHub Agent] Publish dispatch failed:", error?.message || error);
-          await sock.sendMessage(jid, { text: "❌ GitHub publish failed. Please try again." }, { quoted: msg }).catch(() => {});
         }
         continue;
       }
