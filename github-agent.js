@@ -427,6 +427,8 @@ export function shouldHandleGitHubIntent(text) {
   const value = String(text || "").trim();
   if (/^\.github(?:\s|$)/i.test(value)) return /^\.github\s+ask\b/i.test(value);
   return /\bAPPROVE\s+[a-f0-9-]{8,64}\b/i.test(value) ||
+    /\bpublish\b.*\b(?:github|repo|repository|changes|workspace)\b/i.test(value) ||
+    /\b(?:github|repo|repository|workspace)\b.*\bpublish\b/i.test(value) ||
     /\b(?:my|this|the)\s+(?:github\s+)?(?:repo|repository|codebase|file)\b.*\b(?:inspect|check|read|fix|edit|update|change|modify|search|test|build|review|create|download|delete|commit|push|publish)\b/i.test(value) ||
     /\b(?:github|repository|repo|file)\b.*\b(?:connect|list|inspect|check|read|fix|edit|update|change|modify|search|test|build|review|create|download|delete|commit|push|publish|pull request|workflow)\b/i.test(value) ||
     /\b(?:create|fix|edit|update|change|modify|inspect|review|search|test|build|download|delete)\s+(?:(?:a|the|my|this|new|private|public)\s+){0,4}(?:github\s+)?(?:repo|repository|codebase|file)\b/i.test(value) ||
@@ -825,11 +827,11 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
   if (approvalMatch) {
     const pendingResult = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1", ["github_publish_confirmation:" + ownerUserId]);
     pendingPublishReview = pendingResult.rows[0]?.setting_value || null;
-    if (!pendingPublishReview || pendingPublishReview.reviewId !== approvalMatch[1] || Number(pendingPublishReview.expiresAt) < Date.now()) {
+    if (!pendingPublishReview || String(pendingPublishReview.reviewId || "").toLowerCase() !== approvalMatch[1].toLowerCase() || Number(pendingPublishReview.expiresAt) < Date.now()) {
       await sock.sendMessage(jid,{text:"That publication approval is invalid or expired. Ask me to prepare a fresh publication review."},{quoted:msg});
       return true;
     }
-    approvedReviewId = approvalMatch[1];
+    approvedReviewId = approvalMatch[1].toLowerCase();
   }
 
   try {
