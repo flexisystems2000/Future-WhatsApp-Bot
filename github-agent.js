@@ -501,11 +501,12 @@ export function shouldHandleGitHubIntent(text) {
       !/\b(?:fix|debug|edit|update|implement|build it for me|change the code)\b/i.test(value)) return false;
 
   const action = /\b(?:build|create|develop|make|design|code|program|debug|fix|repair|refactor|update|modify|edit|add|remove|implement|integrate|deploy|host|test|review|inspect|analy[sz]e|check|optimi[sz]e|secure|migrate|convert|upgrade|set\s+up|configure|connect|push|commit|publish|download|clone)\b/i;
-  const target = /\b(?:website|web\s*app|application|mobile\s*app|android\s*app|ios\s*app|software|program|script|API|backend|frontend|dashboard|database|server|bot|plugin|feature|function|component|page|UI|interface|project|codebase|repository|repo|GitHub|file|code|bug|error|test|deployment|hosting|pull\s*request|workflow|\.(?:js|jsx|ts|tsx|py|php|html|css|json|sql))\b/i;
+  const target = /\b(?:website|web\s*app|site|application|mobile\s*app|android\s*app|ios\s*app|software|program|script|API|backend|frontend|dashboard|database|server|bot|plugin|feature|function|component|page|UI|interface|project|codebase|repository|repo|GitHub|file|code|bug|error|test|deployment|hosting|pull\s*request|workflow|\.(?:js|jsx|ts|tsx|py|php|html|css|json|sql))\b/i;
   const directRequest = /\b(?:can you|could you|would you|please|i need you to|i want you to|help me|i need|i want|let's|lets)\b/i;
   const actionThenTarget = action.test(value) && target.test(value);
-  const naturalRequest = directRequest.test(value) && target.test(value) &&
-    /\b(?:make|build|create|develop|fix|debug|change|edit|update|add|remove|implement|integrate|deploy|review|inspect|check|configure|set\s+up)\b/i.test(value);
+  const naturalRequest = (directRequest.test(value) && target.test(value) &&
+    /\b(?:make|build|create|develop|fix|debug|change|edit|update|add|remove|implement|integrate|deploy|review|inspect|check|configure|set\s+up)\b/i.test(value)) ||
+    /^(?:i need|i want|need|want)\b.{0,90}\b(?:website|web\s*app|application|mobile\s*app|software|dashboard|database|server|bot|API|project|script)\b/i.test(value);
   const codeProblem = /\b(?:this|my|the)\s+(?:code|app|website|site|project|repo|repository|API|server|bot|file)\b.{0,100}\b(?:doesn't work|does not work|is broken|has an error|has a bug|is failing|needs fixing|is slow|is insecure|isn't working|is not working)\b/i.test(value);
   const repositoryAction = /\b(?:github|repository|repo|workspace|codebase)\b.{0,90}\b(?:connect|list|inspect|check|read|fix|edit|update|change|modify|search|test|build|review|create|download|delete|commit|push|publish|pull request|workflow)\b/i.test(value);
   return actionThenTarget || naturalRequest || codeProblem || repositoryAction;
