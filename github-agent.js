@@ -413,11 +413,11 @@ async function runModel(messages) {
         model: GROQ_AGENT_MODEL, messages, tools: toolDefinitions,
         tool_choice: "auto", temperature: 0.1, max_tokens: 1400, reasoning_effort: "high", include_reasoning: false
       });
-      console.log(`[GitHub Agent] Completed reasoning/tool request via Groq (${GROQ_AGENT_MODEL}).`);
+      console.log(`[DEVORA] Completed reasoning/tool request via Groq (${GROQ_AGENT_MODEL}).`);
       return completion;
     } catch (error) {
       lastError = error;
-      console.error(`[GitHub Agent] Groq reasoning model failed (${GROQ_AGENT_MODEL}):`, error?.message || error);
+      console.error(`[DEVORA] Groq reasoning model failed (${GROQ_AGENT_MODEL}):`, error?.message || error);
     }
   }
   throw lastError || new Error("Groq GitHub Agent model is unavailable.");
@@ -425,8 +425,11 @@ async function runModel(messages) {
 
 export function shouldHandleGitHubIntent(text) {
   const value = String(text || "").trim();
+  if (/^\.devora(?:\s|$)/i.test(value)) return true;
   if (/^\.github(?:\s|$)/i.test(value)) return /^\.github\s+ask\b/i.test(value);
   return /\bAPPROVE\s+[a-f0-9-]{8,64}\b/i.test(value) ||
+    /\b(?:build|create|develop|code|program|debug|fix|refactor)\b.{0,70}\b(?:website|web app|application|mobile app|software|program|script|API|backend|frontend|project|codebase)\b/i.test(value) ||
+    /\b(?:website|web app|application|mobile app|software|program|script|API|backend|frontend|project|codebase)\b.{0,70}\b(?:build|create|develop|code|debug|fix|refactor)\b/i.test(value) ||
     /\bpublish\b.*\b(?:github|repo|repository|changes|workspace)\b/i.test(value) ||
     /\b(?:github|repo|repository|workspace)\b.*\bpublish\b/i.test(value) ||
     /\b(?:my|this|the)\s+(?:github\s+)?(?:repo|repository|codebase|file)\b.*\b(?:inspect|check|read|fix|edit|update|change|modify|search|test|build|review|create|download|delete|commit|push|publish)\b/i.test(value) ||
@@ -468,7 +471,7 @@ async function compactTaskHistory(pool, task) {
       summary = String(completion.choices?.[0]?.message?.content || "").trim();
       if (summary) break;
     } catch (error) {
-      console.warn("[GitHub Agent] Task-history compaction attempt failed:",error?.message || error);
+      console.warn("[DEVORA] Task-history compaction attempt failed:",error?.message || error);
     }
   }
   if (!summary) return;
@@ -484,7 +487,7 @@ async function compactTaskHistory(pool, task) {
     progressSummary:summary,
     leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
   });
-  console.log("[GitHub Agent] Compacted saved task history for " + task.key + ".");
+  console.log("[DEVORA] Compacted saved task history for " + task.key + ".");
 }
 
 function stableJson(value) {
@@ -567,7 +570,7 @@ async function deliverPendingNotification(pool, sock) {
   const task = await claimPendingNotification(pool);
   if (!task) return false;
   try {
-    await sock.sendMessage(task.jid, { text:String(task.finalAnswer || "Your GitHub task has finished.").slice(0,3500) });
+    await sock.sendMessage(task.jid, { text:String(task.finalAnswer || "Your DEVORA task has finished.").slice(0,3500) });
     await pool.query(
       "UPDATE bot_settings SET setting_value = setting_value || $1::jsonb, updated_at = NOW() " +
       "WHERE setting_key = $2 AND setting_value->>'notificationLeaseToken' = $3",
@@ -579,7 +582,7 @@ async function deliverPendingNotification(pool, sock) {
       }), task.key, task.notificationLeaseToken]
     );
   } catch (error) {
-    console.error("[GitHub Agent] Completion notification failed:", error?.message || error);
+    console.error("[DEVORA] Completion notification failed:", error?.message || error);
     await pool.query(
       "UPDATE bot_settings SET setting_value = setting_value || $1::jsonb, updated_at = NOW() " +
       "WHERE setting_key = $2 AND setting_value->>'notificationLeaseToken' = $3",
@@ -590,7 +593,7 @@ async function deliverPendingNotification(pool, sock) {
         notificationAvailableAt:new Date(Date.now() + 30000).toISOString(),
         notificationError:String(error?.message || error).slice(0,500)
       }), task.key, task.notificationLeaseToken]
-    ).catch(dbError => console.error("[GitHub Agent] Could not reschedule notification:", dbError?.message || dbError));
+    ).catch(dbError => console.error("[DEVORA] Could not reschedule notification:", dbError?.message || dbError));
   }
   return true;
 }
@@ -661,7 +664,7 @@ async function executePendingToolCalls(pool, task) {
         })
       });
       await updateTask(pool, task, {messages:task.messages});
-      console.warn("[GitHub Agent] Repeated tool request suppressed; asking the model to use the saved result.");
+      console.warn("[DEVORA] Repeated tool request suppressed; asking the model to use the saved result.");
       return true;
     }
 
@@ -738,12 +741,12 @@ async function runTaskChunk(pool, task) {
       leaseUntil:null,
       lastError:null
     });
-    console.log("[GitHub Agent] Task " + task.key + " saved and queued for automatic continuation.");
+    console.log("[DEVORA] Task " + task.key + " saved and queued for automatic continuation.");
   } finally {
     try {
       await stopDeveloperSandbox(pool, task.ownerUserId);
     } catch (error) {
-      console.warn("[GitHub Agent] Sandbox snapshot/stop after execution chunk failed:", error?.message || error);
+      console.warn("[DEVORA] Sandbox snapshot/stop after execution chunk failed:", error?.message || error);
     }
   }
 }
@@ -754,7 +757,7 @@ async function processClaimedTask(pool, task) {
   } catch (error) {
     const retryCount = Number(task.retryCount || 0) + 1;
     const detail = String(error?.message || error).slice(0,700);
-    console.error("[GitHub Agent] Task " + task.key + " execution failed:", detail);
+    console.error("[DEVORA] Task " + task.key + " execution failed:", detail);
     if (isPermanentTaskError(error)) {
       await finishTask(pool, task, "blocked",
         "I couldn't continue this GitHub task because access or configuration needs attention. Please check your GitHub connection and try again. Your saved progress is preserved.");
@@ -767,8 +770,8 @@ async function processClaimedTask(pool, task) {
         lastError:detail,
         leaseToken:null,
         leaseUntil:null
-      }).catch(saveError => console.error("[GitHub Agent] Could not reschedule task:", saveError?.message || saveError));
-      console.warn("[GitHub Agent] Task " + task.key + " will retry automatically in " + Math.round(delayMs/1000) + " seconds.");
+      }).catch(saveError => console.error("[DEVORA] Could not reschedule task:", saveError?.message || saveError));
+      console.warn("[DEVORA] Task " + task.key + " will retry automatically in " + Math.round(delayMs/1000) + " seconds.");
     }
   }
 }
@@ -794,14 +797,14 @@ export function startGitHubAgentWorker({pool,getSocket}) {
       const task = await claimNextTask(pool);
       if (task) await processClaimedTask(pool,task);
     } catch (error) {
-      console.error("[GitHub Agent] Queue worker cycle failed:", error?.message || error);
+      console.error("[DEVORA] Queue worker cycle failed:", error?.message || error);
     } finally {
       githubAgentWorkerBusy = false;
       setTimeout(tick,TASK_POLL_MS);
     }
   };
 
-  console.log("[GitHub Agent] Durable continuation worker started.");
+  console.log("[DEVORA] Durable continuation worker started.");
   tick();
 }
 
@@ -822,6 +825,21 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
     return true;
   }
 
+  if (/^\.devora(?:\s+help|\s+menu)?$/i.test(String(text || "").trim())) {
+    await sock.sendMessage(jid,{text:[
+      "🛠️ DEVORA AI — AUTONOMOUS DEVELOPER",
+      "",
+      ".devora ask <task> — Give DEVORA a development task",
+      ".github connect — Securely connect your GitHub account",
+      ".github status — Check your GitHub connection",
+      ".dev help — Open your private development workspace commands",
+      "",
+      "DEVORA can inspect repositories, create projects, edit code in your private workspace, run supported checks, prepare changes for review, and publish only after your separate approval.",
+      "Use DEVORA in a private WhatsApp chat, not a group."
+    ].join("\n")},{quoted:msg});
+    return true;
+  }
+
   let approvedReviewId = null;
   let pendingPublishReview = null;
   if (approvalMatch) {
@@ -836,10 +854,10 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
 
   try {
     await getGitHubAccessToken(pool,ownerUserId);
-    const userRequest = String(text).replace(/^\.github\s+ask\s*/i,"").trim();
+    const userRequest = String(text).replace(/^\.(?:github\s+ask|devora\s+ask)\s*/i,"").trim();
     const messages = [
       {role:"system",content:[
-        "You are the GitHub Developer Assistant inside Future WhatsApp Bot.",
+        "You are DEVORA AI, the autonomous developer agent inside Future WhatsApp Bot. Plan and execute software-development tasks using the available repository tools and the user's isolated development workspace.",
         "Use the available tools for factual repository operations; never pretend a tool ran.",
         "The connected user's GitHub account is private. Never reveal credentials or another user's data.",
         "Inspect only the files needed for the request. Prefer search_repository and read_repository_file over loading whole repositories.",
@@ -886,13 +904,13 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
     );
 
     await sock.sendMessage(jid,{
-      text:"🧑‍💻 Your GitHub task has started. I’ll work on your request and keep you updated. I’ll notify you when it’s complete or if I need anything from you."
-    },{quoted:msg}).catch(error => console.warn("[GitHub Agent] Could not send task-start notice:",error?.message || error));
-    console.log("[GitHub Agent] Queued durable task " + TASK_KEY_PREFIX + taskId + ".");
+      text:"🛠️ DEVORA AI has started your development task. I’ll work on it and update you when it’s complete or if I need anything from you."
+    },{quoted:msg}).catch(error => console.warn("[DEVORA] Could not send task-start notice:",error?.message || error));
+    console.log("[DEVORA] Queued durable task " + TASK_KEY_PREFIX + taskId + ".");
     return true;
   } catch (error) {
-    console.error("[GitHub Agent] Could not queue request:",error?.message || error);
-    await sock.sendMessage(jid,{text:"❌ I couldn't start your GitHub task. Please try again shortly."},{quoted:msg}).catch(() => {});
+    console.error("[DEVORA] Could not queue request:",error?.message || error);
+    await sock.sendMessage(jid,{text:"❌ DEVORA could not start the task: " + String(error?.message || "Please try again shortly.").slice(0,300)},{quoted:msg}).catch(() => {});
     return true;
   }
 }
