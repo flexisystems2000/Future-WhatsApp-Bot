@@ -67,6 +67,8 @@ function loadProviders() {
       tokenUrl: item.tokenUrl ? safeHttpsUrl(item.tokenUrl, id + " token URL").toString() : "",
       clientIdEnv: String(item.clientIdEnv || ""),
       clientSecretEnv: String(item.clientSecretEnv || ""),
+      tokenAuthMethod: item.tokenAuthMethod === "client_secret_basic" ? "client_secret_basic" : "client_secret_post",
+      tokenRequestFormat: item.tokenRequestFormat === "json" ? "json" : "form",
       redirectUri: String(item.redirectUri || process.env.DEVORA_INTEGRATIONS_REDIRECT_URI ||
         ((process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || "https://future-whatsapp-bot.onrender.com").replace(/\/$/, "") + "/integrations/callback"))
     };
@@ -95,6 +97,33 @@ function loadProviders() {
     });
     return provider;
   });
+}
+
+async function exchangeOAuthToken(provider, values) {
+  const clientId = process.env[provider.clientIdEnv];
+  const clientSecret = process.env[provider.clientSecretEnv];
+  if (!clientId || !clientSecret) throw new Error("OAuth credentials are not configured for " + provider.name + ".");
+  const params = new URLSearchParams({...values,client_id:clientId});
+  const headers = {Accept:"application/json"};
+  let body;
+  if (provider.tokenAuthMethod === "client_secret_basic") {
+    headers.Authorization = "Basic " + Buffer.from(clientId + ":" + clientSecret).toString("base64");
+  } else {
+    params.set("client_secret",clientSecret);
+  }
+  if (provider.tokenRequestFormat === "json") {
+    headers["Content-Type"] = "application/json";
+    const payload = Object.fromEntries(params.entries());
+    if (provider.tokenAuthMethod === "client_secret_basic") delete payload.client_secret;
+    body = JSON.stringify(payload);
+  } else {
+    headers["Content-Type"] = "application/x-www-form-urlencoded";
+    body = params.toString();
+  }
+  const response = await fetch(provider.tokenUrl,{method:"POST",headers,body,signal:AbortSignal.timeout(20000)});
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.access_token) throw new Error("The provider did not grant an access token.");
+  return data;
 }
 
 async function getSetting(pool, key) {
@@ -259,16 +288,7 @@ export async function handlePlatformCallback({ pool, req, res, sock }) {
   try {
     const provider = loadProviders().find(p => p.id === providerId(stateData.providerId));
     if (!provider || provider.authType !== "oauth2") throw new Error("Integration provider is no longer configured.");
-    const clientId = process.env[provider.clientIdEnv];
-    const clientSecret = process.env[provider.clientSecretEnv];
-    if (!clientId || !clientSecret) throw new Error("OAuth credentials are not configured.");
-    const response = await fetch(provider.tokenUrl, {
-      method:"POST",
-      headers:{Accept:"application/json","Content-Type":"application/json"},
-      body:JSON.stringify({grant_type:"authorization_code",client_id:clientId,client_secret:clientSecret,code,redirect_uri:provider.redirectUri})
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.access_token) throw new Error("The provider did not grant an access token.");
+    const data = await exchangeOAuthToken(provider,{grant_type:"authorization_code",code,redirect_uri:provider.redirectUri});
     const credentials = {
       accessToken:data.access_token,
       apiBaseUrl:provider.apiBaseUrl,
@@ -291,7 +311,23 @@ export async function handlePlatformCallback({ pool, req, res, sock }) {
 async function getCredentials(pool, ownerUserId, provider) {
   const saved = await getSetting(pool, connectionKey(ownerUserId,provider.id));
   if (!saved?.encryptedCredentials) throw new Error("Connect " + provider.name + " first using .integrations connect " + provider.id + ".");
-  return decrypt(saved.encryptedCredentials);
+  const credentials = decrypt(saved.encryptedCredentials);
+  if (credentials.expiresAt && Number(credentials.expiresAt) <= Date.now() + 60000) {
+    if (!credentials.refreshToken || provider.authType !== "oauth2") throw new Error("Your " + provider.name + " authorisation has expired. Reconnect it with .integrations connect " + provider.id + ".");
+    const refreshed = await exchangeOAuthToken(provider,{grant_type:"refresh_token",refresh_token:credentials.refreshToken});
+    const nextCredentials = {
+      ...credentials,
+      accessToken:refreshed.access_token,
+      refreshToken:refreshed.refresh_token || credentials.refreshToken,
+      tokenType:refreshed.token_type || credentials.tokenType || "Bearer",
+      expiresAt:refreshed.expires_in ? Date.now() + Number(refreshed.expires_in) * 1000 : null
+    };
+    await setSetting(pool,connectionKey(ownerUserId,provider.id),{
+      ...saved,encryptedCredentials:encrypt(nextCredentials)
+    });
+    return nextCredentials;
+  }
+  return credentials;
 }
 
 function selectKeys(source, allowedKeys, label) {
