@@ -1165,6 +1165,8 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
       ".devora status — View recent missions and progress (optional shortcut)",
       ".github connect — Securely connect your GitHub account",
       ".github status — Check your GitHub connection",
+      ".integrations status — View connected external platforms",
+      ".integrations list — View available platform integrations",
       ".dev help — Open your private development workspace commands",
       "",
       "DEVORA can autonomously plan, edit files, install dependencies, run checks, fix errors, and publish completed work to a separate GitHub branch. No routine approval is required.",
