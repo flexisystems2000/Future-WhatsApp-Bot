@@ -52,6 +52,8 @@ function loadProviders() {
     const allowedHosts = Array.isArray(item.allowedHosts) ? item.allowedHosts.map(value => String(value).toLowerCase()) : [];
     if (!apiBase && (!allowedHosts.length || authType !== "bearer")) throw new Error(id + " requires apiBaseUrl, or bearer auth with allowedHosts.");
     const apiKeyHeader = String(item.apiKeyHeader || "");
+    const validationPath = String(item.validationPath || "");
+    if (validationPath && (!validationPath.startsWith("/") || validationPath.startsWith("//") || validationPath.includes("..") || validationPath.includes("\\") || /[?#]/.test(validationPath))) throw new Error(id + " has an unsafe token validation path.");
     const authHeader = String(item.authHeader || "Authorization");
     const provider = {
       id,
@@ -60,6 +62,7 @@ function loadProviders() {
       apiBaseUrl: apiBase ? apiBase.toString().replace(/\/$/, "") : "",
       allowedHosts,
       apiKeyHeader,
+      validationPath,
       authHeader,
       actions: Array.isArray(item.actions) ? item.actions : [],
       scopes: Array.isArray(item.scopes) ? item.scopes.map(String) : [],
@@ -146,6 +149,54 @@ function connectionKey(ownerUserId, id) {
   return "platform_connection:" + ownerUserId + ":" + id;
 }
 
+function pendingTokenKey(ownerUserId) {
+  return "platform_token_setup:" + ownerUserId;
+}
+
+async function validateAndSaveBearerToken(pool, ownerUserId, provider, token) {
+  if (!provider.apiBaseUrl || !provider.validationPath) {
+    throw new Error("This connector needs an administrator-configured API base URL and validationPath before token sign-in.");
+  }
+  const validationUrl = new URL(provider.validationPath, provider.apiBaseUrl + "/");
+  const baseUrl = new URL(provider.apiBaseUrl);
+  if (validationUrl.origin !== baseUrl.origin) throw new Error("The token validation endpoint is outside the connector API host.");
+  const headers = {Accept:"application/json"};
+  headers[provider.authHeader || "Authorization"] = (provider.authHeader === "Authorization" ? "Bearer " : "") + token;
+  if (provider.apiKeyHeader) headers[provider.apiKeyHeader] = token;
+  const response = await fetch(validationUrl, {method:"GET",headers,signal:AbortSignal.timeout(15000),redirect:"error"});
+  if (!response.ok) throw new Error("The platform rejected this access token (HTTP " + response.status + "). Check its permissions and try again.");
+  await setSetting(pool, connectionKey(ownerUserId,provider.id), {
+    encryptedCredentials:encrypt({accessToken:token,apiBaseUrl:provider.apiBaseUrl}),
+    providerId:provider.id, connectedAt:new Date().toISOString()
+  });
+}
+
+export async function handlePendingPlatformToken({pool,sock,msg,text,jid,ownerUserId}) {
+  if (!ownerUserId || !text || jid?.endsWith("@g.us")) return false;
+  const key = pendingTokenKey(ownerUserId);
+  const pending = await getSetting(pool,key);
+  if (!pending) return false;
+  if (Number(pending.expiresAt || 0) < Date.now()) {
+    await pool.query("DELETE FROM bot_settings WHERE setting_key=$1",[key]);
+    await reply(sock,jid,msg,"⌛ Your platform connection request expired. Send > Connect my platform to start again.");
+    return true;
+  }
+  const token = String(text).trim();
+  if (!token || token.startsWith(">") || token.startsWith(".")) return false;
+  await pool.query("DELETE FROM bot_settings WHERE setting_key=$1",[key]);
+  try {
+    const provider = loadProviders().find(item => item.id === providerId(pending.providerId));
+    if (!provider || provider.authType !== "bearer") throw new Error("That connector is no longer available.");
+    if (token.length < 8 || token.length > 8000 || /\\s/.test(token)) throw new Error("That doesn't look like a valid access token. Start the connection again and send only the token.");
+    await validateAndSaveBearerToken(pool,ownerUserId,provider,token);
+    await reply(sock,jid,msg,"✅ " + provider.name + " connected successfully. The access token was validated and encrypted before storage. DEVORA can now use its registered actions.");
+  } catch (error) {
+    console.warn("[Integrations] Token connection failed:",error?.message || error);
+    await reply(sock,jid,msg,"❌ I couldn't connect that platform: " + String(error?.message || error).slice(0,260));
+  }
+  return true;
+}
+
 export async function listPlatformConnections(pool, ownerUserId) {
   const providers = loadProviders();
   const connected = [];
@@ -209,7 +260,12 @@ export async function handleIntegrationsCommand({ pool, sock, msg, text, jid, ow
       const id = providerId(parts[0]);
       const provider = providers.find(p => p.id === id);
       if (!provider) throw new Error("That provider is not configured.");
-      if (provider.authType !== "oauth2") throw new Error("This provider uses API-token authentication. Use .integrations token " + id + " <token> in this private chat.");
+      if (provider.authType === "bearer") {
+        if (!provider.apiBaseUrl || !provider.validationPath) throw new Error("This connector needs an administrator-configured API base URL and validationPath before users can connect with an access token.");
+        await setSetting(pool,pendingTokenKey(ownerUserId),{providerId:id,expiresAt:Date.now() + 5 * 60 * 1000});
+        await reply(sock,jid,msg,"🔐 To connect " + provider.name + ", send your Access Token as your next private message. I will validate it before saving it. Do not send tokens in groups. This request expires in 5 minutes.");
+        return true;
+      }
       const clientId = process.env[provider.clientIdEnv];
       if (!clientId) throw new Error("The administrator has not configured the OAuth client ID for " + provider.name + ".");
       const state = randomBytes(32).toString("hex");
@@ -232,30 +288,11 @@ export async function handleIntegrationsCommand({ pool, sock, msg, text, jid, ow
     if (action === "token") {
       const id = providerId(parts.shift());
       const provider = providers.find(p => p.id === id);
-      const token = parts.join(" ");
+      const token = parts.join(" ").trim();
       if (!provider || provider.authType !== "bearer") throw new Error("That provider is not configured for API-token authentication.");
-      if (!token || token.length < 8 || token.length > 8000) throw new Error("Provide a valid API token.");
-      let apiBaseUrl = provider.apiBaseUrl;
-      let apiToken = parts.join(" ");
-      if (!apiBaseUrl) apiBaseUrl = parts.shift();
-      if (!apiBaseUrl) throw new Error("Provide the API base URL followed by the token for this provider.");
-      apiToken = parts.join(" ");
-      const parsedBase = safeHttpsUrl(apiBaseUrl,provider.name + " API base URL");
-      if (parsedBase.port && parsedBase.port !== "443") throw new Error("Only standard HTTPS API endpoints are allowed.");
-      let hostAllowed = false;
-      if (provider.apiBaseUrl) {
-        const configuredBase = new URL(provider.apiBaseUrl);
-        hostAllowed = parsedBase.origin === configuredBase.origin && parsedBase.pathname.replace(/\/$/,"") === configuredBase.pathname.replace(/\/$/,"");
-      } else {
-        hostAllowed = provider.allowedHosts.some(host => host.startsWith("*.") ? parsedBase.hostname.endsWith(host.slice(1)) && parsedBase.hostname !== host.slice(2) : parsedBase.hostname === host);
-      }
-      if (!hostAllowed) throw new Error("That API host is not on the administrator's allowlist for this provider.");
-      if (!apiToken || apiToken.length < 8 || apiToken.length > 8000) throw new Error("Provide a valid API token.");
-      await setSetting(pool, connectionKey(ownerUserId,id), {
-        encryptedCredentials:encrypt({accessToken:apiToken,apiBaseUrl:parsedBase.toString().replace(/\/$/,"")}),
-        providerId:id, connectedAt:new Date().toISOString()
-      });
-      await reply(sock, jid, msg, "✅ " + provider.name + " API token saved securely. The token is encrypted at rest.");
+      if (!token || token.length < 8 || token.length > 8000 || /\\s/.test(token)) throw new Error("Provide only a valid API token.");
+      await validateAndSaveBearerToken(pool,ownerUserId,provider,token);
+      await reply(sock,jid,msg,"✅ " + provider.name + " token validated and saved securely.");
       return true;
     }
     if (action === "disconnect") {
