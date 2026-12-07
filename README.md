@@ -1,4 +1,4 @@
-# Clara
+# Alexa AI
 
 Node.js WhatsApp bot hosted on Render with persistent application storage in Neon PostgreSQL.
 
@@ -68,7 +68,7 @@ Do not pass the Vercel access token into sandbox commands or expose it in WhatsA
 
 ## DEVORA AI — autonomous developer agent
 
-DEVORA is the autonomous coding agent built into Clara. It uses the existing durable task worker, GitHub integration, and per-user persistent isolated development workspace.
+DEVORA is the autonomous coding agent built into Alexa AI. It uses the existing durable task worker, GitHub integration, and per-user persistent isolated development workspace.
 
 **Natural-language use is the primary interface.** Send a normal WhatsApp message describing what you want built, inspected, fixed, changed, tested or deployed. No command or prefix is required. Follow-up instructions such as "also add login", "make it responsive", or "change the dashboard" continue the most recent completed DEVORA mission for that user (within 24 hours), retaining its conversation and project context.
 
