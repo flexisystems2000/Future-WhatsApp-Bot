@@ -945,7 +945,28 @@ async function finishTask(pool, task, status, finalAnswer, extra = {}) {
   });
 }
 
+
+async function honorMissionControl(pool,task) {
+  const result = await pool.query(
+    "SELECT setting_value->>'controlRequest' AS control_request FROM bot_settings WHERE setting_key=$1",
+    [task.key]
+  );
+  const request = result.rows[0]?.control_request;
+  if (request === "pause") {
+    await updateTask(pool,task,{status:"paused",controlRequest:null,leaseToken:null,leaseUntil:null});
+    console.log("[DEVORA] Mission paused at a safe operation boundary: " + task.key);
+    return true;
+  }
+  if (request === "cancel") {
+    await updateTask(pool,task,{status:"cancelled",controlRequest:null,leaseToken:null,leaseUntil:null,finishedAt:new Date().toISOString()});
+    console.log("[DEVORA] Mission cancelled at a safe operation boundary: " + task.key);
+    return true;
+  }
+  return false;
+}
+
 async function executePendingToolCalls(pool, task) {
+  if (await honorMissionControl(pool,task)) return false;
   const pending = findPendingToolCalls(task.messages || []);
   const parallelReadOnlyTools = new Set(["list_platform_connections","list_platform_actions",
     "inspect_repository","read_repository_file","search_repository",
@@ -1054,6 +1075,7 @@ async function runTaskChunk(pool, task) {
   let rounds = 0;
   try {
     while (rounds < MAX_TOOL_ROUNDS_PER_CHUNK && Date.now() - startedAt < MAX_CHUNK_DURATION_MS) {
+      if (await honorMissionControl(pool,task)) return;
       if (!await executePendingToolCalls(pool, task)) return;
       await compactTaskHistory(pool, task);
 
@@ -1227,6 +1249,90 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
     return true;
   }
 
+
+  // Durable mission controls: status, pause, resume, cancel and audit.
+  const missionCommand = userRequest.match(/^mission\\s+(status|list|pause|resume|cancel|audit)(?:\\s+([a-f0-9-]{6,36}))?$/i);
+  if (missionCommand) {
+    const action = missionCommand[1].toLowerCase();
+    const requestedId = missionCommand[2] || null;
+    const found = await pool.query(
+      "SELECT setting_key,setting_value FROM bot_settings WHERE setting_key LIKE $1 AND setting_value->>'ownerUserId'=$2 ORDER BY updated_at DESC LIMIT 20",
+      [TASK_KEY_PREFIX + "%",ownerUserId]
+    );
+    const tasks = found.rows.map(row => ({key:row.setting_key,...row.setting_value}));
+    const selected = requestedId
+      ? tasks.find(item => String(item.key).endsWith(requestedId) || String(item.key).split(":").at(-1).startsWith(requestedId))
+      : tasks.find(item => ["queued","running","paused"].includes(String(item.status)));
+    if (action === "status" || action === "list") {
+      const lines = ["🛠️ DEVORA MISSIONS"];
+      for (const item of tasks.slice(0,8)) {
+        lines.push("", "• " + String(item.key).split(":").at(-1).slice(0,8) + " — " + String(item.status || "unknown").toUpperCase());
+        lines.push("  " + String(item.userRequest || "Development task").slice(0,150));
+        if (item.missionPlan?.steps?.length) {
+          for (const step of item.missionPlan.steps.slice(0,6)) lines.push("  [" + step.status + "] " + step.title.slice(0,100));
+        }
+      }
+      await sock.sendMessage(jid,{text:lines.join("\\n").slice(0,3500)},{quoted:msg});
+      return true;
+    }
+    if (!selected) {
+      await sock.sendMessage(jid,{text:"I couldn't find a matching active mission. Use > mission status to see recent mission IDs."},{quoted:msg});
+      return true;
+    }
+    const taskId = String(selected.key).split(":").at(-1);
+    if (action === "audit") {
+      const audit = await pool.query(
+        "SELECT setting_value FROM bot_settings WHERE setting_key LIKE $1 ORDER BY updated_at DESC LIMIT 30",
+        ["devora_audit:" + ownerUserId + ":" + taskId + ":%"]
+      );
+      const lines = ["📋 DEVORA OPERATION AUDIT — " + taskId.slice(0,8)];
+      for (const row of audit.rows.reverse()) {
+        const entry = row.setting_value || {};
+        lines.push(String(entry.status || "unknown").toUpperCase() + " · " + String(entry.tool || "tool") + " · " + String(entry.createdAt || ""));
+        if (entry.repository) lines.push("  " + entry.repository + (entry.path ? " / " + entry.path : ""));
+        if (entry.error) lines.push("  " + String(entry.error).slice(0,180));
+      }
+      await sock.sendMessage(jid,{text:lines.join("\\n").slice(0,3500)},{quoted:msg});
+      return true;
+    }
+    if (action === "pause") {
+      if (!["queued","running"].includes(String(selected.status))) {
+        await sock.sendMessage(jid,{text:"Only a queued or running mission can be paused."},{quoted:msg});
+        return true;
+      }
+      const control = selected.status === "queued" ? {status:"paused",controlRequest:null,leaseToken:null,leaseUntil:null} : {controlRequest:"pause"};
+      await pool.query("UPDATE bot_settings SET setting_value=setting_value || $1::jsonb,updated_at=NOW() WHERE setting_key=$2",
+        [JSON.stringify(control),selected.key]);
+      await sock.sendMessage(jid,{text:"⏸️ Pause requested for mission " + taskId.slice(0,8) + ". The current tool operation, if any, will finish before it pauses."},{quoted:msg});
+      return true;
+    }
+    if (action === "resume") {
+      if (String(selected.status) !== "paused") {
+        await sock.sendMessage(jid,{text:"That mission is not paused."},{quoted:msg});
+        return true;
+      }
+      await pool.query("UPDATE bot_settings SET setting_value=setting_value || $1::jsonb,updated_at=NOW() WHERE setting_key=$2",
+        [JSON.stringify({status:"queued",controlRequest:null,leaseToken:null,leaseUntil:null,availableAt:new Date().toISOString()}),selected.key]);
+      await sock.sendMessage(jid,{text:"▶️ Mission " + taskId.slice(0,8) + " has been resumed."},{quoted:msg});
+      return true;
+    }
+    if (action === "cancel") {
+      if (["completed","blocked","cancelled"].includes(String(selected.status))) {
+        await sock.sendMessage(jid,{text:"That mission has already finished."},{quoted:msg});
+        return true;
+      }
+      if (selected.status === "running") {
+        await pool.query("UPDATE bot_settings SET setting_value=setting_value || $1::jsonb,updated_at=NOW() WHERE setting_key=$2",
+          [JSON.stringify({controlRequest:"cancel"}),selected.key]);
+      } else {
+        await pool.query("UPDATE bot_settings SET setting_value=setting_value || $1::jsonb,updated_at=NOW() WHERE setting_key=$2",
+          [JSON.stringify({status:"cancelled",controlRequest:null,leaseToken:null,leaseUntil:null,finishedAt:new Date().toISOString()}),selected.key]);
+      }
+      await sock.sendMessage(jid,{text:"⛔ Cancellation requested for mission " + taskId.slice(0,8) + ". The current tool operation, if any, will finish first."},{quoted:msg});
+      return true;
+    }
+  }
+
   let approvedReviewId = null;
   let pendingPublishReview = null;
   if (approvalMatch) {
@@ -1278,6 +1384,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "For coding work, prepare the private workspace, run inspect_project, inspect relevant source/config files, understand conventions, make coherent edits, install dependencies only when needed and run the project actual checks. Fix errors and rerun checks until they pass or a genuine blocker is reached.",
         "Keep mission progress durable. Use the project map to avoid repeatedly rediscovering files. Do not claim a step passed unless tool output confirms success.",
         "The tool registry is the execution policy. Read-only inspections may run in parallel; writes and destructive operations must follow their declared policy. Every operation is recorded in a safe audit trail that excludes secrets and file contents. If an operation fails, diagnose the exact error, make at most three targeted repair attempts for that same failing check, rerun the check, and stop with a clear blocker if it still fails.",
+        "The owner can manage durable missions with > mission status, > mission pause [ID], > mission resume [ID], > mission cancel [ID], and > mission audit [ID]. A pause or cancellation takes effect at the next safe operation boundary.",
         "Execute normal development work autonomously: create and edit project files, install required dependencies using supported package managers, run builds/tests/lint/type checks, diagnose failures, repair code, and rerun checks without asking for routine approval.",
         "When the requested coding work is complete, call prepare_publish to validate, commit, and push the changes automatically to a dedicated feature branch. Do not wait for an APPROVE token and never push directly to the repository default branch.",
         "If a check fails, make reasonable fixes and retry. If blocked by missing credentials, unavailable services, ambiguous product requirements, or a potentially destructive action outside the user's project workspace, explain the specific blocker instead of guessing.",
