@@ -698,7 +698,7 @@ async function parseNaturalCommand(userText) {
     1. "REMEMBER_FACT": Owner wants to add a new text fact (e.g., "save that pen costs 2k", "remember that delivery is free").
     2. "SHOW_KNOWLEDGE": Owner wants to view all facts (e.g., "show facts", "list knowledge").
     3. "SHOW_MEDIA": Owner wants to view archived images (e.g., "show media vault", "list images").
-    4. "FORGET_FACT": Owner wants to delete a saved fact by index OR by describing its content (e.g., "forget item 2", "delete fact 1", "remove the old GitHub restriction", "forget the rule saying GitHub commands are still in development"). If the owner says only "delete it" or "forget that" and there is no identifiable fact in the request, return {"action":"NONE"} so the bot can ask which fact.
+    4. "FORGET_FACT": Owner wants to delete a saved fact by index OR by describing its meaning in their own words (e.g., "delete the GitHub commands restriction", "remove the rule I gave you about not using GitHub yet", "forget the fact about GitHub upgrades being unfinished"). Return the shortest clear description of the target in value. Never require exact wording or a database row number. If the owner says only "delete it" or "forget that" and no fact can be identified from the current request/context, return {"action":"NONE"}.
     5. "SET_AWAY_ON": Owner wants to activate away mode (e.g., "turn on away mode", "enable auto reply").
     6. "SET_AWAY_OFF": Owner wants to deactivate away mode (e.g., "turn off away mode", "disable auto reply").
     7. "MUTE_CHAT": Owner wants to mute the current chat (e.g., "mute this chat", "be quiet here").
@@ -1204,28 +1204,86 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
   }
 
   if (action === "FORGET_FACT" && value) {
-    const knowledge = await loadKnowledge();
     const requested = String(value).trim();
+    const recordsResult = await pool.query("SELECT id, fact FROM bot_knowledge ORDER BY id");
+    const records = recordsResult.rows;
+    if (!records.length) {
+      await sock.sendMessage(jid, { text: "Alexa's saved knowledge is already empty." }, { quoted: msg });
+      return true;
+    }
+
+    // A numeric request keeps the legacy .forget [number] behaviour, but deletes
+    // the selected database row by its real primary key rather than rewriting the table.
     const numericIndex = /^\\d+$/.test(requested) ? Number(requested) - 1 : -1;
-    let index = numericIndex;
-    if (index < 0 || index >= knowledge.length) {
-      const needle = requested.toLowerCase().replace(/^(?:the|a|an)\\s+/, "").trim();
-      const matches = knowledge.map((fact, i) => ({ fact, i }))
-        .filter(item => needle.length >= 5 && (item.fact.toLowerCase().includes(needle) || needle.split(/\\s+/).filter(word => word.length > 3).filter(word => item.fact.toLowerCase().includes(word)).length >= 2));
-      if (matches.length === 1) index = matches[0].i;
-      else {
-        const choices = matches.length > 1
-          ? matches.map(item => `• ${item.fact}`).join("\\n")
-          : knowledge.map((fact, i) => `${i + 1}. ${fact}`).join("\\n");
-        await sock.sendMessage(jid, { text: matches.length > 1
-          ? "I found more than one matching saved fact. Which one should I remove?\\n\\n" + choices
-          : "I couldn't identify the saved fact to remove. Here are the saved facts; tell me its number or describe it more clearly.\\n\\n" + choices }, { quoted: msg });
-        return true;
+    let matchedRecords = numericIndex >= 0 && numericIndex < records.length
+      ? [records[numericIndex]]
+      : [];
+
+    if (!matchedRecords.length) {
+      try {
+        const candidateFacts = records.map(row => ({ id: row.id, fact: row.fact }));
+        const matchCompletion = await createAICompletion([
+          {
+            role: "system",
+            content: [
+              "You match an owner's natural-language memory deletion request against saved database facts.",
+              "Compare by meaning, not exact wording. The owner may describe a fact indirectly or use different words.",
+              "Return every database record that expresses the specific fact/rule the owner wants removed.",
+              "If two records are duplicates or paraphrases of the same requested rule, return both IDs.",
+              "Do not select facts that are merely related, mention the same platform for a different reason, or contain unrelated personal/business information.",
+              "If no clear match exists, return an empty ids array. Do not guess.",
+              "Return strict JSON only: {\\"ids\\":[integer,...],\\"confidence\\":\\"high\\"|\\"low\\"|\\"none\\"}."
+            ].join("\\n")
+          },
+          {
+            role: "user",
+            content: JSON.stringify({ deletion_request: requested, saved_facts: candidateFacts })
+          }
+        ], { reasoning: true, maxTokens: 220, temperature: 0 });
+        const raw = String(matchCompletion.choices?.[0]?.message?.content || "").trim();
+        const jsonText = raw.match(/\\{[\\s\\S]*\\}/)?.[0];
+        const parsed = jsonText ? JSON.parse(jsonText) : null;
+        const ids = Array.isArray(parsed?.ids) ? parsed.ids.map(Number).filter(Number.isSafeInteger) : [];
+        if (parsed?.confidence === "high" && ids.length) {
+          const idSet = new Set(ids);
+          matchedRecords = records.filter(row => idSet.has(Number(row.id)));
+        }
+      } catch (error) {
+        console.error("[Alexa Memory] Semantic database matching failed:", error?.message || error);
       }
     }
-    const removed = knowledge.splice(index, 1);
-    await saveKnowledge(knowledge);
-    await sock.sendMessage(jid, { text: `🗑️ *Removed from Alexa's memory:* "${removed[0]}"` }, { quoted: msg });
+
+    if (!matchedRecords.length) {
+      await sock.sendMessage(jid, {
+        text: "I checked Alexa's saved facts but couldn't confidently identify which one you meant. Please describe the fact again or use .knowledge to view the list."
+      }, { quoted: msg });
+      return true;
+    }
+
+    const ids = matchedRecords.map(row => row.id);
+    const deleted = await pool.query(
+      "DELETE FROM bot_knowledge WHERE id = ANY($1::int[]) RETURNING fact",
+      [ids]
+    );
+    if (!deleted.rowCount) {
+      await sock.sendMessage(jid, { text: "I matched the request, but that saved fact was no longer in the database, so nothing was deleted." }, { quoted: msg });
+      return true;
+    }
+
+    const remaining = await pool.query(
+      "SELECT id FROM bot_knowledge WHERE id = ANY($1::int[])",
+      [ids]
+    );
+    if (remaining.rowCount) {
+      await sock.sendMessage(jid, { text: "The deletion could not be verified. Please try again." }, { quoted: msg });
+      return true;
+    }
+
+    const deletedList = deleted.rows.map(row => `• "${row.fact}"`).join("\\n");
+    const confirmation = deleted.rowCount === 1
+      ? `Oya, I've deleted this saved fact from Alexa's database:\\n${deletedList}`
+      : `Oya, I've deleted these matching saved facts from Alexa's database:\\n${deletedList}`;
+    await sock.sendMessage(jid, { text: "🗑️ " + confirmation }, { quoted: msg });
     return true;
   }
 
