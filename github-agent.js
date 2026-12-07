@@ -32,7 +32,7 @@ function safeRepo(value) {
 }
 
 function extractExplicitRepository(value) {
-  const match = String(value || "").match(/([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)/i);
+  const match = String(value || "").match(/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
   return match ? safeRepo(match[1]) : null;
 }
 
@@ -170,7 +170,7 @@ async function executeToolInternal(name, args, context) {
       method:"POST",
       headers:{"Content-Type":"application/json"},
       body:JSON.stringify(payload)
-    });
+    }, {pool,ownerUserId,task});
     return {
       full_name:created.full_name,
       private:Boolean(created.private),
@@ -198,7 +198,7 @@ async function executeToolInternal(name, args, context) {
   if (name === "download_repository_file") {
     const repo = safeRepo(args.repository);
     const filePath = safeRepoPath(args.path);
-    const meta = await githubRequest(token, "/repos/" + repo);
+    const meta = await githubRequest(token, "/repos/" + repo, {}, {pool,ownerUserId,task})
     const ref = String(args.ref || meta.default_branch || "main").trim();
     const query = "?ref=" + encodeURIComponent(ref);
     const data = await githubRequest(token, "/repos/" + repo + "/contents/" + filePath.split("/").map(encodeURIComponent).join("/") + query, {}, {pool,ownerUserId,task})
@@ -691,13 +691,13 @@ async function executeToolInternal(name, args, context) {
       await pool.query("DELETE FROM bot_settings WHERE setting_key=$1", [pendingKey]);
       throw new Error("The workspace changed after review. Nothing was published. Prepare a new review and ask the user to approve it.");
     }
-    const token = await getGitHubAccessToken(pool, ownerUserId);
+    const token = await getGitHubAccessToken(pool, ownerUserId, {task});
     const branch = "fwb/ai-updates-" + reviewId;
     const checkout = await sandbox.runCommand({cmd:"git",args:["switch","-c",branch],cwd:repoPath});
     if (checkout.exitCode !== 0) throw new Error("Could not create the publication branch: " + clip(await checkout.stderr(),500));
     const add = await sandbox.runCommand({cmd:"git",args:["add","-A"],cwd:repoPath});
     if (add.exitCode !== 0) throw new Error("Could not stage the reviewed changes.");
-    await sandbox.runCommand({cmd:"git",args:["config","user.name","Clara"],cwd:repoPath});
+    await sandbox.runCommand({cmd:"git",args:["config","user.name","Alexa AI"],cwd:repoPath});
     await sandbox.runCommand({cmd:"git",args:["config","user.email","bot@users.noreply.github.com"],cwd:repoPath});
     const message = String(args.commit_message || ("Apply AI-assisted updates (" + reviewId + ")")).trim().slice(0,120);
     const commit = await sandbox.runCommand({cmd:"git",args:["commit","-m",message],cwd:repoPath});
