@@ -65,3 +65,20 @@ test("wires native Group Events, Group Status moderation and smart reactions", a
   assert.match(index, /handleIncomingGroupStatusModeration/);
   assert.match(index, /handleIncomingSmartReaction/);
 });
+
+test("every registered WhatsApp capability has an explicit executor case", async () => {
+  const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
+  const missing = listWhatsAppCapabilities()
+    .map(item => item.id)
+    .filter(id => !new RegExp('case\\s+"' + id + '"').test(source));
+  assert.deepEqual(missing, []);
+});
+
+test("classifies a native Channel Poll independently from a Channel Quiz", async () => {
+  const question = "Which topic should we cover?";
+  const result = await classifyWhatsAppIntent("Publish a Channel Poll: " + question, async () =>
+    JSON.stringify({ action: "channel_poll", args: { channelJid: "123@newsletter", question, options: ["Physics", "Chemistry"] } })
+  );
+  assert.equal(result.action, "channel_poll");
+  assert.deepEqual(result.args.options, ["Physics", "Chemistry"]);
+});
