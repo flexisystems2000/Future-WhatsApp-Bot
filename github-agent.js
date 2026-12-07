@@ -242,6 +242,66 @@ async function executeTool(name, args, context) {
     return {repository:repo,command,args:commandArgs,exitCode:result.exitCode,stdout:clip(await result.stdout(),4500),stderr:clip(await result.stderr(),3000),note:"Executed inside the user isolated development microVM. A non-zero exit code means the command failed."};
   }
 
+  if (name === "inspect_project") {
+    const repo = safeRepo(args.repository);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const commands = [
+      ["files", "find", ".", "-maxdepth", "4", "-type", "f", "!", "-path", "./.git/*", "!", "-path", "./node_modules/*", "!", "-path", "./vendor/*"],
+      ["status", "git", "status", "--short"],
+      ["package", "cat", "package.json"],
+      ["readme", "head", "-n", "100", "README.md"],
+      ["python", "cat", "pyproject.toml"],
+      ["composer", "cat", "composer.json"]
+    ];
+    const results = await Promise.all(commands.map(async ([key, cmd, ...args]) => {
+      const result = await sandbox.runCommand({cmd,args,cwd:repoPath,timeoutMs:20000});
+      return [key, result.exitCode === 0 ? clip(await result.stdout(), key === "files" ? 9000 : 3500) : ""];
+    }));
+    const data = Object.fromEntries(results);
+    let manifest = {};
+    let composer = {};
+    try { manifest = JSON.parse(data.package || "{}"); } catch {}
+    try { composer = JSON.parse(data.composer || "{}"); } catch {}
+    const fileList = String(data.files || "").split("\n").filter(Boolean);
+    const deps = {...(manifest.dependencies || {}), ...(manifest.devDependencies || {})};
+    const frameworks = [];
+    for (const [name,label] of [["next","Next.js"],["react","React"],["vue","Vue"],["vite","Vite"],["express","Express"],["fastify","Fastify"],["@nestjs/core","NestJS"],["svelte","Svelte"],["nuxt","Nuxt"],["electron","Electron"]]) if (deps[name]) frameworks.push(label);
+    for (const name of Object.keys(composer.require || {})) if (["laravel/framework","symfony/framework-bundle"].includes(name)) frameworks.push(name === "laravel/framework" ? "Laravel" : "Symfony");
+    if (fileList.some(x => /(^|\/)manage\.py$/.test(x))) frameworks.push("Django");
+    if (fileList.some(x => /(^|\/)requirements\.txt$/.test(x))) frameworks.push("Python");
+    const index = {
+      repository:repo, generatedAt:new Date().toISOString(), fileCount:fileList.length,
+      files:fileList.slice(0,180), scripts:manifest.scripts || {},
+      dependencies:Object.keys(deps).slice(0,100), frameworks:[...new Set(frameworks)],
+      packageName:manifest.name || null, packageManager:manifest.packageManager || null,
+      readmeExcerpt:data.readme || "", gitStatus:data.status || ""
+    };
+    await pool.query(
+      "INSERT INTO bot_settings (setting_key,setting_value) VALUES ($1,$2::jsonb) " +
+      "ON CONFLICT (setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=NOW()",
+      ["github_agent_project_index:" + ownerUserId + ":" + repo.toLowerCase(),JSON.stringify(index)]
+    );
+    return {...index,note:"Project map saved for this user's workspace. Refresh after major structural changes."};
+  }
+
+  if (name === "inspect_api_routes") {
+    const repo = safeRepo(args.repository);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const patterns = [
+      "app\\.(get|post|put|patch|delete|options|use)\\(",
+      "router\\.(get|post|put|patch|delete|options|use)\\(",
+      "@(Get|Post|Put|Patch|Delete|Controller)\\(",
+      "Route::(get|post|put|patch|delete)",
+      "urlpatterns"
+    ];
+    const matches = [];
+    for (const pattern of patterns) {
+      const result = await sandbox.runCommand({cmd:"rg",args:["-n","--hidden","--glob","!.git/**","--glob","!node_modules/**","--glob","!vendor/**","--glob","!dist/**",pattern,"."],cwd:repoPath,timeoutMs:20000});
+      if (result.exitCode === 0) matches.push(clip(await result.stdout(),1800));
+    }
+    return {repository:repo,routes:matches.join("\n").slice(0,8500),note:"Static route discovery only; dynamic registrations may not appear."};
+  }
+
   if (name === "create_mission_plan") {
     const steps = Array.isArray(args.steps) ? args.steps : [];
     if (!steps.length || steps.length > 12) throw new Error("A mission plan must contain between 1 and 12 steps.");
@@ -460,6 +520,8 @@ const toolDefinitions = [
   {type:"function",function:{name:"read_workspace_file",description:"Read a text file from the private repository workspace.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
   {type:"function",function:{name:"list_workspace_files",description:"List files in the private repository workspace, excluding dependency and Git internals.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
   {type:"function",function:{name:"run_workspace_command",description:"Run a supported development executable with separate argument strings inside the isolated workspace. Shells and arbitrary executables are not allowed. Use for dependency installation, builds, tests and language tooling.",parameters:{type:"object",properties:{repository:{type:"string"},command:{type:"string",enum:["npm","pnpm","yarn","node","python","python3","php","composer","git","rg","find","ls","cat","head","tail","wc","mkdir","cp","mv","rm","tsc","eslint","prettier"]},args:{type:"array",items:{type:"string"}},cwd:{type:"string"},timeout_ms:{type:"integer"}},required:["repository","command","args"],additionalProperties:false}}},
+  {type:"function",function:{name:"inspect_project",description:"Build or refresh a durable project map: file structure, framework hints, package scripts, dependencies, README overview and Git status. Use early in a coding mission.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
+  {type:"function",function:{name:"inspect_api_routes",description:"Discover likely API/server route declarations across common Node, Python and PHP frameworks. Static inspection only.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
   {type:"function",function:{name:"create_mission_plan",description:"Create a durable ordered development mission plan before substantial multi-step work. Use 1-12 concise steps.",parameters:{type:"object",properties:{title:{type:"string"},steps:{type:"array",items:{type:"object",properties:{title:{type:"string"}},required:["title"],additionalProperties:false}}},required:["steps"],additionalProperties:false}}},
   {type:"function",function:{name:"update_mission_step",description:"Persist progress for a step in the current mission plan.",parameters:{type:"object",properties:{step_id:{type:"integer"},status:{type:"string",enum:["in_progress","completed","blocked"]},result:{type:"string"}},required:["step_id","status"],additionalProperties:false}}},
   {type:"function",function:{name:"write_workspace_file",description:"Create or replace a file in the user's private workspace only. Never pushes to GitHub.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"},content:{type:"string"}},required:["repository","path","content"],additionalProperties:false}}},
@@ -729,7 +791,9 @@ async function finishTask(pool, task, status, finalAnswer, extra = {}) {
 
 async function executePendingToolCalls(pool, task) {
   const pending = findPendingToolCalls(task.messages || []);
-  for (const call of pending) {
+  const readOnlyTools = new Set(["list_repositories","download_repository","download_repository_file","inspect_repository","read_repository_file","search_repository","read_workspace_file","list_workspace_files","inspect_project","inspect_api_routes"]);
+  const canRunTogether = pending.length > 1 && pending.every(call => readOnlyTools.has(call.function.name));
+  const executeOne = async call => {
     let args;
     try { args = JSON.parse(call.function.arguments || "{}"); }
     catch { args = {}; }
@@ -786,6 +850,12 @@ async function executePendingToolCalls(pool, task) {
       messages:task.messages,
       leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
     });
+    return true;
+  };
+  if (canRunTogether) {
+    await Promise.all(pending.map(executeOne));
+  } else {
+    for (const call of pending) if (!await executeOne(call)) return false;
   }
   return true;
 }
@@ -999,12 +1069,12 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "You are DEVORA AI, the autonomous developer agent inside Future WhatsApp Bot. Plan and execute software-development tasks using the available repository tools and the user's isolated development workspace.",
         "Use the available tools for factual repository operations; never pretend a tool ran.",
         "The connected user's GitHub account is private. Never reveal credentials or another user's data.",
-        "Inspect only the files needed for the request. Prefer search_repository and read_repository_file over loading whole repositories.",
+        "Start substantial work with inspect_project to build or refresh a project map. Use inspect_api_routes when tasks involve endpoints, API behavior, authentication or backend routing. Inspect only additional files needed for the request.",
         "You can create repositories (private by default; public only when explicitly requested), inspect repositories, read files, search code, create or replace files in the private workspace, delete workspace files when explicitly requested, create branches, run allowlisted checks, and provide GitHub ZIP/file download links.",
         "For substantial multi-step coding work, create a durable mission plan with create_mission_plan, mark the current step with update_mission_step, and record completed or blocked steps as you proceed. Keep the plan updated as the task evolves.",
         "Use workspace tools to list and read the cloned project, search relevant code, write files, and run project-specific commands. Use run_workspace_command for dependency installation, builds, tests, type checks, and language tooling. It runs only allowlisted executables with argument arrays inside the isolated microVM; never attempt shell execution.",
-        "For coding work, prepare the private workspace, inspect project structure and package/config files, understand existing conventions, make coherent edits, then install dependencies only when needed and run relevant checks. Fix errors and rerun checks when reasonable.",
-        "Keep mission progress durable. Do not claim a step passed unless its tool output confirms success. If a tool is unavailable or a check cannot run, explain that clearly.",
+        "For coding work, prepare the private workspace, run inspect_project, inspect relevant source/config files, understand conventions, make coherent edits, install dependencies only when needed and run the project actual checks. Fix errors and rerun checks until they pass or a genuine blocker is reached.",
+        "Keep mission progress durable. Use the project map to avoid repeatedly rediscovering files. Independent read-only inspections may be requested together; never parallelize conflicting writes, branch changes, commits or destructive operations. Do not claim a step passed unless tool output confirms success.",
         "Execute normal development work autonomously: create and edit project files, install required dependencies using supported package managers, run builds/tests/lint/type checks, diagnose failures, repair code, and rerun checks without asking for routine approval.",
         "When the requested coding work is complete, call prepare_publish to validate, commit, and push the changes automatically to a dedicated feature branch. Do not wait for an APPROVE token and never push directly to the repository default branch.",
         "If a check fails, make reasonable fixes and retry. If blocked by missing credentials, unavailable services, ambiguous product requirements, or a potentially destructive action outside the user's project workspace, explain the specific blocker instead of guessing.",
