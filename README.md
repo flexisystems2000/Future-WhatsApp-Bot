@@ -63,3 +63,18 @@ Commands:
 The initial workspace is configured for one vCPU in the Cape Town region, with a 45-minute session timeout and a 2-minute command timeout. A stopped persistent workspace can resume when the user runs another command. Workspace metadata is stored in Neon; Vercel stores the sandbox filesystem snapshots. The Vercel account's usage allowance is shared across all users of this bot.
 
 Do not pass the Vercel access token into sandbox commands or expose it in WhatsApp messages. The token remains in the bot's Render environment and is used only by the server-side SDK.
+
+
+## DEVORA AI — autonomous developer agent
+
+DEVORA is the coding agent built into Future WhatsApp Bot. It uses the existing durable task worker, GitHub integration, per-user persistent development workspace, and approval-gated publishing flow.
+
+Commands:
+
+- `.devora help` — show DEVORA capabilities and setup steps.
+- `.devora ask <task>` — ask DEVORA to work on a development task.
+- `.github connect` — securely connect the user's GitHub account.
+- `.github status` — check the GitHub connection.
+- `.dev help` — manage the private DEVORA development workspace.
+
+DEVORA keeps workspace edits separate from GitHub publishing. It prepares a review first and only commits/pushes after the user approves the exact, short-lived review ID in a separate message. Natural-language requests to build or modify software are also routed to DEVORA.
