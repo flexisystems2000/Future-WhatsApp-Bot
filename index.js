@@ -210,7 +210,7 @@ function isBotMentioned(sock, msg, text = "") {
     return botNumbers.includes(mentionedNumber);
   });
 
-  const mentionsClara = /@clara/i.test(text);
+  const mentionsClara = /@clara\b/i.test(text);
 
   return mentionMatchesBot || mentionsClara;
 }
