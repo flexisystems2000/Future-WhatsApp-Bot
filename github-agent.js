@@ -622,7 +622,8 @@ async function executeToolInternal(name, args, context) {
 // Central execution policy: model tool calls are capabilities, not instructions.
 // Every tool must be declared in the registry and every invocation is audited.
 function getToolRisk(name) {
-  if (["list_platform_connections","list_platform_actions","list_repositories","download_repository","download_repository_file","inspect_repository","read_repository_file","search_repository","prepare_repository_workspace","read_workspace_file","list_workspace_files","inspect_project","inspect_api_routes","run_project_check","get_mission_audit"].includes(name)) return "read";
+  if (["list_platform_connections","list_platform_actions","list_repositories","download_repository","download_repository_file","inspect_repository","read_repository_file","search_repository","prepare_repository_workspace","read_workspace_file","list_workspace_files","inspect_project","inspect_api_routes","get_mission_audit"].includes(name)) return "read";
+  if (name === "run_project_check") return "workspace_write";
   if (["write_workspace_file","create_workspace_branch","run_workspace_command","create_workspace_checkpoint","create_mission_plan","update_mission_step"].includes(name)) return "workspace_write";
   if (["delete_workspace_file","restore_workspace_checkpoint"].includes(name)) return "workspace_destructive";
   if (["create_repository","execute_platform_action","create_pull_request"].includes(name)) return "external_write";
@@ -1251,7 +1252,8 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
 
 
   // Durable mission controls: status, pause, resume, cancel and audit.
-  const missionCommand = userRequest.match(/^mission\\s+(status|list|pause|resume|cancel|audit)(?:\\s+([a-f0-9-]{6,36}))?$/i);
+  const missionRequest = String(text || "").replace(/^>\\s*/,"").trim();
+  const missionCommand = missionRequest.match(/^mission\\s+(status|list|pause|resume|cancel|audit)(?:\\s+([a-f0-9-]{6,36}))?$/i);
   if (missionCommand) {
     const action = missionCommand[1].toLowerCase();
     const requestedId = missionCommand[2] || null;
