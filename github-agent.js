@@ -15,6 +15,8 @@ const MAX_CONCURRENT_TASKS = Math.min(4, Math.max(1, Number.parseInt(process.env
 const TASK_KEY_PREFIX = "github_agent_task:";
 const MAX_TOOL_OUTPUT = 2200;
 const GROQ_AGENT_MODEL = process.env.GROQ_REASONING_MODEL || process.env.GROQ_AGENT_MODEL || "openai/gpt-oss-120b";
+const GROQ_AGENT_FALLBACK_MODELS = (process.env.GROQ_AGENT_FALLBACK_MODELS || "openai/gpt-oss-20b").split(",").map(model => model.trim()).filter(Boolean);
+const GROQ_AGENT_MODELS = [...new Set([GROQ_AGENT_MODEL,...GROQ_AGENT_FALLBACK_MODELS].filter(Boolean))];
 const groqAgentKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(key => key.trim()).filter(Boolean);
 let currentGroqKeyIndex = 0;
 
@@ -948,30 +950,61 @@ const toolDefinitions = [
   {type:"function",function:{name:"create_pull_request",description:"Create a pull request from an already-pushed branch. Only do this when the user explicitly asks.",parameters:{type:"object",properties:{repository:{type:"string"},title:{type:"string"},head:{type:"string"},base:{type:"string"},body:{type:"string"}},required:["repository","title","head","base"],additionalProperties:false}}}
 ];
 
+function retryDelayFromModelError(error) {
+  const headers = error?.headers;
+  const headerValue = typeof headers?.get === "function"
+    ? headers.get("retry-after")
+    : headers?.["retry-after"] || headers?.["Retry-After"];
+  if (headerValue && Number.isFinite(Number(headerValue))) return Math.max(1000,Number(headerValue) * 1000);
+  const message = String(error?.message || "");
+  const match = message.match(/try again in\\s+(\\d+(?:\\.\\d+)?)\\s*(ms|milliseconds?|s|seconds?|m|minutes?|h|hours?)/i);
+  if (!match) return 0;
+  const amount = Number(match[1]);
+  const unit = match[2].toLowerCase();
+  const multiplier = unit.startsWith("ms") ? 1 : unit.startsWith("s") ? 1000 : unit.startsWith("m") ? 60000 : 3600000;
+  return Math.max(1000,Math.ceil(amount * multiplier));
+}
+
 async function runModel(messages) {
   if (!groqAgentKeys.length) {
     throw new Error("DEVORA AI is not configured. Add GROQ_API_KEY (or GROQ_API_KEYS) to Render, using the same provider configuration as GitHub Ask.");
   }
 
   let lastError;
-  for (let attempt = 0; attempt < groqAgentKeys.length; attempt++) {
-    const index = (currentGroqKeyIndex + attempt) % groqAgentKeys.length;
-    try {
-      const client = new OpenAI({ apiKey: groqAgentKeys[index], baseURL: "https://api.groq.com/openai/v1" });
-      const completion = await client.chat.completions.create({
-        model: GROQ_AGENT_MODEL, messages, tools: toolDefinitions,
-        tool_choice: "auto", temperature: 0.1, max_tokens: 4000,
-        reasoning_effort: "high", include_reasoning: false
-      });
-      currentGroqKeyIndex = (index + 1) % groqAgentKeys.length;
-      console.log("[DEVORA] Completed reasoning/tool request via the existing GitHub Ask model (" + GROQ_AGENT_MODEL + ").");
-      return completion;
-    } catch (error) {
-      lastError = error;
-      console.error("[DEVORA] GitHub Ask model failed (" + GROQ_AGENT_MODEL + "):", error?.message || error);
+  let retryAfterMs = 0;
+  for (const model of GROQ_AGENT_MODELS) {
+    let modelRateLimited = false;
+    for (let attempt = 0; attempt < groqAgentKeys.length; attempt++) {
+      const index = (currentGroqKeyIndex + attempt) % groqAgentKeys.length;
+      try {
+        const client = new OpenAI({ apiKey:groqAgentKeys[index],baseURL:"https://api.groq.com/openai/v1" });
+        const completion = await client.chat.completions.create({
+          model,messages,tools:toolDefinitions,
+          tool_choice:"auto",temperature:0.1,max_tokens:4000,
+          reasoning_effort:"high",include_reasoning:false
+        });
+        currentGroqKeyIndex = (index + 1) % groqAgentKeys.length;
+        console.log("[DEVORA] Completed reasoning/tool request via Groq model (" + model + ").");
+        return completion;
+      } catch (error) {
+        lastError = error;
+        retryAfterMs = Math.max(retryAfterMs,retryDelayFromModelError(error));
+        const status = Number(error?.status || error?.response?.status || 0);
+        console.error("[DEVORA] Groq model " + model + " failed (HTTP " + (status || "unknown") + "):",error?.message || error);
+        if ([413,429].includes(status) || status >= 500) {
+          modelRateLimited = true;
+          break;
+        }
+      }
+    }
+    if (modelRateLimited) {
+      console.warn("[DEVORA] Switching from " + model + " to the next configured fallback model.");
+      continue;
     }
   }
-  throw lastError || new Error("The configured GitHub Ask reasoning model is unavailable.");
+  const failure = lastError || new Error("All configured Groq models are unavailable.");
+  if (retryAfterMs) failure.retryAfterMs = retryAfterMs;
+  throw failure;
 }
 
 export function shouldHandleGitHubIntent(text) {
@@ -1398,7 +1431,9 @@ async function processClaimedTask(pool, task) {
       await finishTask(pool, task, "blocked",
         "I couldn't continue this GitHub task because access or configuration needs attention. Please check your GitHub connection and try again. Your saved progress is preserved.");
     } else {
-      const delayMs = Math.min(5 * 60 * 1000, 5000 * (2 ** Math.min(retryCount - 1, 6)));
+      const exponentialDelayMs = Math.min(5 * 60 * 1000, 5000 * (2 ** Math.min(retryCount - 1, 6)));
+      const providerRetryDelayMs = Number(error?.retryAfterMs || 0);
+      const delayMs = Math.min(6 * 60 * 60 * 1000,Math.max(exponentialDelayMs,providerRetryDelayMs));
       await updateTask(pool, task, {
         status:"queued",
         retryCount,
@@ -1407,7 +1442,7 @@ async function processClaimedTask(pool, task) {
         leaseToken:null,
         leaseUntil:null
       }).catch(saveError => console.error("[DEVORA] Could not reschedule task:", saveError?.message || saveError));
-      console.warn("[DEVORA] Task " + task.key + " will retry automatically in " + Math.round(delayMs/1000) + " seconds.");
+      console.warn("[DEVORA] Task " + task.key + " will retry automatically in " + Math.round(delayMs/1000) + " seconds" + (providerRetryDelayMs ? " (provider Retry-After respected)" : "") + ".");
     }
   }
 }
