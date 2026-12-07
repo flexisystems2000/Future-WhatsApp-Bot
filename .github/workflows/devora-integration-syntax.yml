@@ -16,3 +16,4 @@ jobs:
           node --check index.js
           node --check github-agent.js
           node --check platform-integrations.js
+          node --check devora-owner-tools.js
