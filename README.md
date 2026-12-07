@@ -78,6 +78,7 @@ Commands:
 
 - `.devora help` — show DEVORA capabilities and setup steps.
 - `.devora ask <task>` — ask DEVORA to work on a development task.
+- `.devora status` — view recent missions and their saved progress.
 - `.github connect` — securely connect the user's GitHub account.
 - `.github status` — check the GitHub connection.
 - `.dev help` — manage the private DEVORA development workspace.
@@ -101,6 +102,7 @@ Recommended commands:
 
 - `.devora help` — DEVORA command guide.
 - `.devora ask <task>` — start an autonomous development mission.
+- `.devora status` — view recent missions and per-step progress.
 - `.github connect` — connect GitHub securely.
 - `.dev start` — provision the private development workspace.
 - `.dev status` — inspect workspace status.
