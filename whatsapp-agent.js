@@ -137,7 +137,7 @@ const ACTION_ARGUMENTS = {
   channel_info: "channelJid",
   channel_subscribers: "channelJid",
   channel_publish: "channelJid, text",
-  channel_question: "channelJid, question, options[], selectableCount?",
+  channel_question: "channelJid, question (free-form response; no options)",
   channel_quiz: "channelJid, question, options[], correctAnswer",
   channel_react: "channelJid, serverId, emoji",
   channel_updates: "channelJid, limit?, after?, before?",
@@ -296,7 +296,7 @@ export async function classifyWhatsAppIntent(prompt, callAI) {
     "Use the exact argument keys shown in each registry entry. groupJid and channelJid must be explicit JIDs; do not invent or infer them from a name.",
     "Do not invent phone numbers, JIDs, message IDs, dates, answers, locations, or media URLs. Put missing required information in question and use CLARIFY.",
     "Use the quoted message context for message reply/edit/delete/react/pin/star actions only when it supplies an actual quoted key.",
-    "For Channel Question, use channel_question (a native Channel poll); for Channel Quiz, use channel_quiz with the correctAnswer.",
+    "For Channel Question, use channel_question as a native free-form Channel Question, not a poll; for Channel Quiz, use channel_quiz with the correctAnswer.",
     "A Group Event is group_event and must use a native event message, not a text announcement.",
     "Use groupJid/channelJid only when explicitly supplied in the request or available context. Never guess a target group or Channel.",
     "Only the owner may invoke this agent. Destructive, membership, privacy, and account actions require confirmation by the executor.",
@@ -489,18 +489,34 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       if (!text) throw new Error("Please provide the Channel update text.");
       await sock.sendMessage(channelJid, { text });
       return "Published the Channel update.";
-    case "channel_question": case "channel_quiz": {
+    case "channel_question": {
+      const question = cleanString(args.question || args.name, 255);
+      if (!question) throw new Error("Please provide the free-form Channel Question.");
+      if (typeof sock.newsletterAdminCapabilities !== "function") {
+        throw new Error("This Baileys build does not expose Channel feature capability checks yet.");
+      }
+      const capabilities = await sock.newsletterAdminCapabilities(channelJid);
+      if (!capabilities.includes("QUESTIONS")) {
+        throw new Error("WhatsApp has not enabled native Channel Questions for this Channel/account. Nothing was published.");
+      }
+      await sock.sendMessage(channelJid, { question: { text: question } });
+      return "Published the native WhatsApp Channel Question.";
+    }
+    case "channel_quiz": {
       const question = cleanString(args.question || args.name, 255);
       const options = Array.isArray(args.options) ? args.options.map(x => cleanString(x, 100)).filter(Boolean).slice(0, 12) : [];
-      if (!question || options.length < 2) throw new Error("A Channel poll/quiz needs a question and at least two options.");
-      if (action === "channel_quiz") {
-        const correct = cleanString(args.correctAnswer, 100);
-        if (!correct || !options.includes(correct)) throw new Error("For a Channel Quiz, correctAnswer must exactly match one of the supplied options.");
-        await sock.sendMessage(channelJid, { poll: { name: question, values: options, correctAnswer: correct, pollType: 1 } });
-        return "Published the native WhatsApp Channel Quiz with its correct answer.";
+      if (!question || options.length < 2) throw new Error("A Channel Quiz needs a question and at least two answer options.");
+      if (typeof sock.newsletterAdminCapabilities !== "function") {
+        throw new Error("This Baileys build does not expose Channel feature capability checks yet.");
       }
-      await sock.sendMessage(channelJid, { poll: { name: question, values: options, selectableCount: Math.max(1, Math.min(Number(args.selectableCount) || 1, options.length)) } });
-      return "Published the native WhatsApp Channel poll/question.";
+      const capabilities = await sock.newsletterAdminCapabilities(channelJid);
+      if (!capabilities.includes("QUIZ")) {
+        throw new Error("WhatsApp has not enabled native Channel Quizzes for this Channel/account. Nothing was published.");
+      }
+      const correct = cleanString(args.correctAnswer, 100);
+      if (!correct || !options.includes(correct)) throw new Error("For a Channel Quiz, correctAnswer must exactly match one of the supplied options.");
+      await sock.sendMessage(channelJid, { poll: { name: question, values: options, correctAnswer: correct, pollType: 1 } });
+      return "Published the native WhatsApp Channel Quiz with its correct answer.";
     }
     case "channel_react":
       if (!args.serverId || !emoji) throw new Error("A Channel update serverId and reaction emoji are required.");
