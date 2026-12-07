@@ -1433,7 +1433,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
     );
 
     await sock.sendMessage(jid,{
-      text:"🛠️ DEVORA AI has started your development task. I’ll work on it and update you when it’s complete or if I need anything from you."
+      text:"Got it. I’m working on your request and will update you when it’s ready or if I need anything from you."
     },{quoted:msg}).catch(error => console.warn("[DEVORA] Could not send task-start notice:",error?.message || error));
     console.log("[DEVORA] Queued durable task " + TASK_KEY_PREFIX + taskId + ".");
     return true;
