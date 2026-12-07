@@ -635,20 +635,20 @@ function assertToolPolicy(name, args, task) {
   const declared = toolDefinitions.some(item => item?.type === "function" && item.function?.name === name);
   if (!declared || getToolRisk(name) === "unknown") throw new Error("This tool is not registered in DEVORA's execution policy.");
   const request = String(task?.userRequest || "");
-  if (name === "delete_workspace_file" && !/\\b(delete|remove|erase)\\b/i.test(request)) {
+  if (name === "delete_workspace_file" && !/\b(delete|remove|erase)\b/i.test(request)) {
     throw new Error("Deleting a workspace file requires an explicit deletion request in the user's original task.");
   }
-  if (name === "restore_workspace_checkpoint" && !/\\b(rollback|restore|revert|recover)\\b/i.test(request)) {
+  if (name === "restore_workspace_checkpoint" && !/\b(rollback|restore|revert|recover)\b/i.test(request)) {
     throw new Error("Restoring a checkpoint requires an explicit rollback or recovery request.");
   }
-  if (name === "create_pull_request" && !/\\b(create|open|submit|make)\\s+(?:a\\s+)?(?:pull request|PR)\\b/i.test(request)) {
+  if (name === "create_pull_request" && !/\b(create|open|submit|make)\s+(?:a\s+)?(?:pull request|PR)\b/i.test(request)) {
     throw new Error("The user has not explicitly requested a pull request.");
   }
-  if (name === "create_repository" && !/\\b(create|make|new)\\b.{0,50}\\brepositor(?:y|ies)\\b/i.test(request)) {
+  if (name === "create_repository" && !/\b(create|make|new)\b.{0,50}\brepositor(?:y|ies)\b/i.test(request)) {
     throw new Error("Creating a GitHub repository requires an explicit repository-creation request.");
   }
-  if (name === "execute_platform_action" && /\\b(delete|remove|destroy|revoke|cancel|terminate|drop)\\b/i.test(String(args?.action || "")) &&
-      !/\\b(delete|remove|destroy|revoke|cancel|terminate|drop)\\b/i.test(request)) {
+  if (name === "execute_platform_action" && /\b(delete|remove|destroy|revoke|cancel|terminate|drop)\b/i.test(String(args?.action || "")) &&
+      !/\b(delete|remove|destroy|revoke|cancel|terminate|drop)\b/i.test(request)) {
     throw new Error("The original user request does not authorize this destructive platform action.");
   }
 }
@@ -665,7 +665,7 @@ async function recordToolAudit(pool, task, name, args, outcome, error = null) {
     path:typeof args?.path === "string" ? args.path.slice(0,300) : null,
     check:typeof args?.check === "string" ? args.check.slice(0,80) : null,
     branch:typeof args?.branch === "string" ? args.branch.slice(0,180) : null,
-    error:error ? clip(String(error?.message || error),350).replace(/(?:gh[pousr]_[A-Za-z0-9_]{20,}|Bearer\\s+\\S+)/gi,"[redacted]") : null,
+    error:error ? clip(String(error?.message || error),350).replace(/(?:gh[pousr]_[A-Za-z0-9_]{20,}|Bearer\s+\S+)/gi,"[redacted]") : null,
     createdAt:new Date().toISOString()
   };
   await pool.query(
@@ -1252,8 +1252,8 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
 
 
   // Durable mission controls: status, pause, resume, cancel and audit.
-  const missionRequest = String(text || "").replace(/^>\\s*/,"").trim();
-  const missionCommand = missionRequest.match(/^mission\\s+(status|list|pause|resume|cancel|audit)(?:\\s+([a-f0-9-]{6,36}))?$/i);
+  const missionRequest = String(text || "").replace(/^>\s*/,"").trim();
+  const missionCommand = missionRequest.match(/^mission\s+(status|list|pause|resume|cancel|audit)(?:\s+([a-f0-9-]{6,36}))?$/i);
   if (missionCommand) {
     const action = missionCommand[1].toLowerCase();
     const requestedId = missionCommand[2] || null;
@@ -1274,7 +1274,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
           for (const step of item.missionPlan.steps.slice(0,6)) lines.push("  [" + step.status + "] " + step.title.slice(0,100));
         }
       }
-      await sock.sendMessage(jid,{text:lines.join("\\n").slice(0,3500)},{quoted:msg});
+      await sock.sendMessage(jid,{text:lines.join("\n").slice(0,3500)},{quoted:msg});
       return true;
     }
     if (!selected) {
@@ -1294,7 +1294,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         if (entry.repository) lines.push("  " + entry.repository + (entry.path ? " / " + entry.path : ""));
         if (entry.error) lines.push("  " + String(entry.error).slice(0,180));
       }
-      await sock.sendMessage(jid,{text:lines.join("\\n").slice(0,3500)},{quoted:msg});
+      await sock.sendMessage(jid,{text:lines.join("\n").slice(0,3500)},{quoted:msg});
       return true;
     }
     if (action === "pause") {
