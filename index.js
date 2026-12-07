@@ -905,6 +905,13 @@ async function startBot() {
       const bodyType = getMessageType(msg);
       console.log(`[WhatsApp] Processing message: fromMe=${Boolean(isFromMe)} bodyType=${bodyType} textPresent=${Boolean(text)} textLength=${text.length}`);
 
+      // Global owner mute is a hard inbound gate: other senders cannot bypass it
+      // with .menu, .help, .prompt or .unmute. Only the owner can restore replies.
+      if (!isFromMe && state.ownerMuted) {
+        console.log(`[Mute] Ignoring inbound message while owner mute is active: ${jid}`);
+        continue;
+      }
+
       // Local public commands must bypass Away Mode and group auto-sleep.
       // They are handled here before any conversation-state filters or AI calls.
       if (!isFromMe && text && /^\.(?:menu|help|unmute)$/i.test(text.trim())) {
@@ -1070,10 +1077,6 @@ async function startBot() {
       }
 
       if (!text && !msg.message?.imageMessage) continue;
-
-      // Global owner mute must stop customer auto-replies before tag/away-mode
-      // processing. Owner-authored > requests are handled above and remain available.
-      if (!isFromMe && state.ownerMuted) continue;
 
       // 3. TAG-TO-ENGAGE LOGIC WITH ROBUST MATCHING & INACTIVITY AUTO-SLEEP
       const isTagged = isBotMentioned(sock, msg, text);
