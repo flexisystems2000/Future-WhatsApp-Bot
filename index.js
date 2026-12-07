@@ -898,7 +898,7 @@ async function startBot() {
           await sock.sendMessage(jid,{text:"DEVORA is ready. Send > followed by an instruction, for example: > Build a website, > Connect GitHub, > Save a task, or > Write an email."},{quoted:msg});
           continue;
         }
-        const connectMatch = ownerPrompt.match(/^(?:please\\s+)?(?:connect|link)\\s+(?:to\\s+)?(?:my\\s+)?([a-z0-9][a-z0-9_-]*)(?:\\s+(?:account|workspace|project))?$/i);
+        const connectMatch = ownerPrompt.match(/^(?:please\s+)?(?:connect|link)\s+(?:to\s+)?(?:my\s+)?([a-z0-9][a-z0-9_-]*)(?:\s+(?:account|workspace|project))?$/i);
         if (connectMatch) {
           const provider = connectMatch[1].toLowerCase();
           const connectionText = provider === "github" ? ".github connect" : provider === "vercel" ? ".vercel connect" : ".integrations connect " + provider;
@@ -921,6 +921,7 @@ async function startBot() {
         continue;
       }
 
+      if (text && text.trim().startsWith(">") && !(isFromMe && isSelfChat && !isGroup)) continue;
       // Legacy developer commands are intentionally disabled: use > for every developer feature.
       if (text && /^\\.(?:github|devora|dev|vercel|integrations)(?:\\s|$)/i.test(text.trim())) {
         if (isFromMe && isSelfChat) {
