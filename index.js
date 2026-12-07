@@ -321,6 +321,9 @@ async function persistChatHistory(jid, history) {
 const MAX_PERSONAL_PROMPT_LENGTH = 3500;
 function getPromptUserId(msg, jid) {
   if (jid && jid.endsWith("@g.us")) return msg?.key?.participant || msg?.participant || null;
+  // Outgoing owner messages in any private chat belong to the connected account,
+  // not to the recipient JID shown as remoteJid.
+  if (msg?.key?.fromMe) return sock?.user?.id || sock?.user?.lid || jid || null;
   return jid || null;
 }
 async function getPersonalPrompt(userId) {
