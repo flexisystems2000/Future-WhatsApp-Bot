@@ -930,11 +930,12 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
       "🛠️ DEVORA AI — AUTONOMOUS DEVELOPER",
       "",
       ".devora ask <task> — Give DEVORA a development task",
+      ".devora status — View recent missions and progress",
       ".github connect — Securely connect your GitHub account",
       ".github status — Check your GitHub connection",
       ".dev help — Open your private development workspace commands",
       "",
-      "DEVORA can inspect repositories, create projects, edit code in your private workspace, run supported checks, prepare changes for review, and publish only after your separate approval.",
+      "DEVORA can plan missions, inspect projects, edit files, install dependencies, run builds and tests, diagnose errors, and prepare changes for review. Publishing requires your separate approval.",
       "Use DEVORA in a private WhatsApp chat, not a group."
     ].join("\n")},{quoted:msg});
     return true;
