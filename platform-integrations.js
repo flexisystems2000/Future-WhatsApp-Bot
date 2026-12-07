@@ -187,7 +187,7 @@ export async function handlePendingPlatformToken({pool,sock,msg,text,jid,ownerUs
   try {
     const provider = loadProviders().find(item => item.id === providerId(pending.providerId));
     if (!provider || provider.authType !== "bearer") throw new Error("That connector is no longer available.");
-    if (token.length < 8 || token.length > 8000 || /\\s/.test(token)) throw new Error("That doesn't look like a valid access token. Start the connection again and send only the token.");
+    if (token.length < 8 || token.length > 8000 || /\s/.test(token)) throw new Error("That doesn't look like a valid access token. Start the connection again and send only the token.");
     await validateAndSaveBearerToken(pool,ownerUserId,provider,token);
     await reply(sock,jid,msg,"✅ " + provider.name + " connected successfully. The access token was validated and encrypted before storage. DEVORA can now use its registered actions.");
   } catch (error) {
@@ -290,7 +290,7 @@ export async function handleIntegrationsCommand({ pool, sock, msg, text, jid, ow
       const provider = providers.find(p => p.id === id);
       const token = parts.join(" ").trim();
       if (!provider || provider.authType !== "bearer") throw new Error("That provider is not configured for API-token authentication.");
-      if (!token || token.length < 8 || token.length > 8000 || /\\s/.test(token)) throw new Error("Provide only a valid API token.");
+      if (!token || token.length < 8 || token.length > 8000 || /\s/.test(token)) throw new Error("Provide only a valid API token.");
       await validateAndSaveBearerToken(pool,ownerUserId,provider,token);
       await reply(sock,jid,msg,"✅ " + provider.name + " token validated and saved securely.");
       return true;
