@@ -1182,9 +1182,15 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
 
   if (action === "REMEMBER_FACT" && value) {
     const knowledge = await loadKnowledge();
-    knowledge.push(value);
-    await saveKnowledge(knowledge);
-    await sock.sendMessage(jid, { text: `✅ *Fact Remembered!* (${knowledge.length} total facts)\n"${value}"` }, { quoted: msg });
+    const normalized = String(value).trim().toLowerCase();
+    const exists = knowledge.some(fact => String(fact).trim().toLowerCase() === normalized);
+    if (!exists) {
+      knowledge.push(String(value).trim());
+      await saveKnowledge(knowledge);
+      console.log("[Alexa Memory] Owner fact saved quietly.");
+    } else {
+      console.log("[Alexa Memory] Duplicate owner fact ignored.");
+    }
     return true;
   }
 
@@ -1228,16 +1234,10 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
 
     if (!matchedRecords.length) {
       try {
-        // Only send plausible text matches to the reasoning model, not unrelated saved facts.
-        const terms = requested.toLowerCase().match(/[a-z0-9]{3,}/g) || [];
-        const stopWords = new Set(["the","and","that","this","with","from","about","fact","rule","saved","memory","delete","remove","forget","please","what","which","said","told","gave","you","for","are","was","were","still"]);
-        const keywords = [...new Set(terms.filter(word => !stopWords.has(word)))];
-        const candidates = records.filter(row => {
-          const factText = String(row.fact || "").toLowerCase();
-          return keywords.some(word => factText.includes(word));
-        });
-        if (!candidates.length) throw new Error("No database facts share a meaningful term with the deletion request.");
-        const candidateFacts = candidates.map(row => ({ id: row.id, fact: row.fact }));
+        // Compare against the complete database snapshot. Keyword pre-filtering
+        // can miss facts described indirectly or with different wording.
+        const candidates = records.map(row => ({ id: row.id, fact: row.fact }));
+        const candidateFacts = candidates;
         const matchCompletion = await createAICompletion([
           {
             role: "system",
@@ -1270,9 +1270,19 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
     }
 
     if (!matchedRecords.length) {
-      await sock.sendMessage(jid, {
-        text: "I checked Alexa's saved facts but couldn't confidently identify which one you meant. Please describe the fact again or use .knowledge to view the list."
-      }, { quoted: msg });
+      await handleAIResponse(
+        sock,
+        msg,
+        [
+          "The owner asked to delete a saved memory, but the database matcher could not identify a sufficiently certain target.",
+          "No database records were deleted. Do not claim or imply that anything was deleted.",
+          "Use the saved knowledge context already available to you to understand what the owner likely means.",
+          "If you can identify the intended fact from context, ask one short, natural clarification naming the likely fact. If you cannot, ask the owner to describe the fact in their own words.",
+          "Speak as Alexa naturally. Do not mention internal matching, database queries, confidence scores, tools, or use a canned error message.",
+          "Original owner request: " + requested
+        ].join("\n"),
+        jid
+      );
       return true;
     }
 
