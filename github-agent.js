@@ -1189,7 +1189,7 @@ async function executePendingToolCalls(pool, task) {
       leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
     });
     if (authRecoveryRequired) {
-      await finishTask(pool,task,"blocked","GitHub requires secure account reauthorization. I’m starting the private GitHub connection flow now. After you authorize it, I’ll verify repository access and resume this saved mission automatically.");
+      await finishTask(pool,task,"blocked","The connected platform requires secure reauthorization. I’m starting its private reconnection flow now. After you authorize it, I’ll verify access and resume this saved mission automatically.");
       return false;
     }
     return true;
