@@ -120,7 +120,7 @@ DEVORA supports an administrator-configured integration registry for external se
 
 Configure these Render environment variables:
 
-- `DEVORA_PLATFORM_PROVIDERS_JSON` — JSON array defining providers, authentication, API base URLs/host allowlists, and the exact API actions DEVORA may call.
+- `DEVORA_PLATFORM_PROVIDERS_JSON` — JSON array defining dynamic providers, authentication, fixed API base URLs, token-validation endpoints, and the exact API actions DEVORA may call. Bearer-token providers must define `validationPath`; this is a fixed read-only GET endpoint used to verify a token before it is stored.
 - `DEVORA_INTEGRATIONS_REDIRECT_URI` — optional shared OAuth callback URL. By default it is `PUBLIC_BASE_URL` (or `RENDER_EXTERNAL_URL`) plus `/integrations/callback`.
 
 Example provider registry (replace example OAuth credentials and endpoints with the provider's official API details):
@@ -132,6 +132,7 @@ Example provider registry (replace example OAuth credentials and endpoints with 
     "name": "Cloudflare",
     "authType": "bearer",
     "apiBaseUrl": "https://api.cloudflare.com/client/v4",
+    "validationPath": "/user/tokens/verify",
     "actions": [
       {
         "id": "list_zones",
@@ -146,8 +147,9 @@ Example provider registry (replace example OAuth credentials and endpoints with 
     "id": "supabase",
     "name": "Supabase",
     "authType": "bearer",
-    "allowedHosts": ["*.supabase.co"],
+    "apiBaseUrl": "https://YOUR_PROJECT.supabase.co",
     "apiKeyHeader": "apikey",
+    "validationPath": "/auth/v1/user",
     "actions": [
       {
         "id": "list_tables",
@@ -181,7 +183,7 @@ Example provider registry (replace example OAuth credentials and endpoints with 
 ]
 ```
 
-You can start OAuth linking in ordinary language, for example: `Connect my Dropbox account` or `Connect my Cloudflare account`. For OAuth providers, register the callback URL `/integrations/callback` on the bot's public base URL and define the environment variables named by `clientIdEnv` and `clientSecretEnv`. Optional `tokenAuthMethod` values are `client_secret_post` (default) and `client_secret_basic`; `tokenRequestFormat` can be `form` (default) or `json`.\n\nFor a bearer provider with a fixed `apiBaseUrl`, connect in a private WhatsApp chat with `.integrations token <provider> <token>`. For providers with per-account API hosts, configure `allowedHosts` and connect with `.integrations token <provider> <https-api-base-url> <token>`. Prefer OAuth where the platform supports it. Never send API tokens in a group chat.
+You can start OAuth linking in ordinary language, for example: `Connect my Dropbox account` or `Connect my Cloudflare account`. For OAuth providers, register the callback URL `/integrations/callback` on the bot's public base URL and define the environment variables named by `clientIdEnv` and `clientSecretEnv`. Optional `tokenAuthMethod` values are `client_secret_post` (default) and `client_secret_basic`; `tokenRequestFormat` can be `form` (default) or `json`.\n\nFor a bearer provider, configure a fixed HTTPS `apiBaseUrl` and a read-only `validationPath` that verifies the token. The user sends `> Connect my <provider>` in the private owner chat; DEVORA then asks for the Access Token as the next private message, validates it against that endpoint, encrypts it, and stores it for that WhatsApp identity. The token message is intercepted before AI processing and is not added to chat history or the raw-message inspection cache. Prefer OAuth where the platform supports it. Never send API tokens in a group chat.
 
 Commands:
 
