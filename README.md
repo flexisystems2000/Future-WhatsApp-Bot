@@ -112,3 +112,101 @@ The worker can run up to two isolated missions concurrently by default. Set `DEV
 When DEVORA changes `flexisystems2000/Future-WhatsApp-Bot` itself, publication is gated on a successful `npm test`, `npm build`, or relevant Node.js syntax check. Self-maintenance changes stay on a non-default feature branch. DEVORA does not change Render settings, deploy, or restart the live bot; those remain separate operator actions.
 
 
+
+
+## DEVORA universal platform integrations
+
+DEVORA supports an administrator-configured integration registry for external services with HTTPS APIs. Providers can use standard OAuth 2.0 authorisation-code flow or per-user bearer API tokens. Existing native GitHub and Vercel connections remain supported.
+
+Configure these Render environment variables:
+
+- `DEVORA_PLATFORM_PROVIDERS_JSON` — JSON array defining dynamic providers, authentication, fixed API base URLs, token-validation endpoints, and the exact API actions DEVORA may call. Bearer-token providers must define `validationPath`; this is a fixed read-only GET endpoint used to verify a token before it is stored.
+- `DEVORA_INTEGRATIONS_REDIRECT_URI` — optional shared OAuth callback URL. By default it is `PUBLIC_BASE_URL` (or `RENDER_EXTERNAL_URL`) plus `/integrations/callback`.
+
+Example provider registry (replace example OAuth credentials and endpoints with the provider's official API details):
+
+```json
+[
+  {
+    "id": "cloudflare",
+    "name": "Cloudflare",
+    "authType": "bearer",
+    "apiBaseUrl": "https://api.cloudflare.com/client/v4",
+    "validationPath": "/user/tokens/verify",
+    "actions": [
+      {
+        "id": "list_zones",
+        "description": "List the connected account's DNS zones",
+        "method": "GET",
+        "path": "/zones",
+        "queryKeys": ["per_page", "page"]
+      }
+    ]
+  },
+  {
+    "id": "supabase",
+    "name": "Supabase",
+    "authType": "bearer",
+    "apiBaseUrl": "https://YOUR_PROJECT.supabase.co",
+    "apiKeyHeader": "apikey",
+    "validationPath": "/auth/v1/user",
+    "actions": [
+      {
+        "id": "list_tables",
+        "description": "Read rows from an explicitly configured REST resource",
+        "method": "GET",
+        "path": "/rest/v1/{resource}",
+        "pathParams": ["resource"],
+        "queryKeys": ["select", "limit", "order"]
+      }
+    ]
+  },
+  {
+    "id": "example-oauth-service",
+    "name": "Example OAuth Service",
+    "authType": "oauth2",
+    "authorizeUrl": "https://service.example/oauth/authorize",
+    "tokenUrl": "https://service.example/oauth/token",
+    "apiBaseUrl": "https://api.service.example",
+    "clientIdEnv": "EXAMPLE_OAUTH_CLIENT_ID",
+    "clientSecretEnv": "EXAMPLE_OAUTH_CLIENT_SECRET",
+    "scopes": ["read"],
+    "actions": [
+      {
+        "id": "list_projects",
+        "description": "List projects in the connected account",
+        "method": "GET",
+        "path": "/v1/projects"
+      }
+    ]
+  }
+]
+```
+
+You can start OAuth linking in ordinary language, for example: `Connect my Dropbox account` or `Connect my Cloudflare account`. For OAuth providers, register the callback URL `/integrations/callback` on the bot's public base URL and define the environment variables named by `clientIdEnv` and `clientSecretEnv`. Optional `tokenAuthMethod` values are `client_secret_post` (default) and `client_secret_basic`; `tokenRequestFormat` can be `form` (default) or `json`.
+
+For a bearer provider, configure a fixed HTTPS `apiBaseUrl` and a read-only `validationPath` that verifies the token. The user sends `> Connect my <provider>` in the private owner chat; DEVORA then asks for the Access Token as the next private message, validates it against that endpoint, encrypts it, and stores it for that WhatsApp identity. The token message is intercepted before AI processing and is not added to chat history or the raw-message inspection cache. Prefer OAuth where the platform supports it. Never send API tokens in a group chat.
+
+Commands:
+
+- `.integrations list` — list configured providers and connection options.
+- `.integrations connect <provider>` — start OAuth for a provider.
+- `.integrations status` — view the current user's connected platforms.
+- `.integrations disconnect <provider>` — remove a saved connection.
+
+Every provider action is explicitly configured with an HTTP method, fixed relative path, and allowlisted path/query/body fields. DEVORA cannot supply arbitrary URLs or call unconfigured endpoints. API tokens and OAuth tokens are encrypted with `AUTH_ENCRYPTION_KEY` before storage. Destructive actions (DELETE or actions marked `allowDestructive: true`) require a clear explicit request in the user's original message. This registry supports API-based integrations; it does not automatically provide access to platforms that have no API or supported authentication flow.
+
+
+## Owner-only DEVORA controls
+
+All developer-assistant features are now accessed from the WhatsApp account owner's own **Message Yourself** chat using the `>` prefix. Examples:
+
+- `> Build a website`
+- `> Connect my GitHub account`
+- `> Connect my Dropbox account`
+- `> Inspect my repositories`
+
+Legacy developer command prefixes such as `.github`, `.dev`, `.vercel`, and `.integrations` are disabled as direct entry points. The owner `>` handler dispatches platform connection requests to the existing secure GitHub, Vercel, or universal integration flows. Messages from other WhatsApp users, groups, or non-owner chats cannot invoke DEVORA developer tools.
+
+`.mute` pauses ordinary public/customer auto-replies globally. The owner's `>` instructions remain available while muted. `.unmute` restores ordinary replies. The mute state is persisted in PostgreSQL.
+ Tasks support open, in-progress and completed states. Email drafting stores the recipient, subject and body; it does **not** send email. Drafts and tasks are isolated by owner identity.
