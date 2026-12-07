@@ -715,6 +715,8 @@ async function parseNaturalCommand(userText) {
     Example output for forget:
     {"action": "FORGET_FACT", "value": 2}
 
+    If the owner asks to delete multiple numbered facts (for example "delete 6 and 8" or "remove 2, 4 and 7"), return all requested numbers in value as a comma-separated string, such as {"action":"FORGET_FACT","value":"6,8"}.
+
     Example output for no action:
     {"action": "NONE"}
   `;
@@ -988,13 +990,18 @@ async function startBot() {
           // main assistant, rather than treating the word "delete" as a coding task.
           const ownerAction = await parseNaturalCommand(ownerPrompt);
           const memoryActions = new Set(["REMEMBER_FACT", "SHOW_KNOWLEDGE", "FORGET_FACT"]);
-          const isNaturalMemoryDeletion = /\\b(?:delete|remove|forget|erase)\\b/i.test(ownerPrompt) &&
-            /\\b(?:saved\\s+fact|fact|memory|knowledge|saved\\s+rule|rule|restriction|instruction|what\\s+i\\s+(?:said|saved|told))\\b/i.test(ownerPrompt);
-          const resolvedOwnerAction = memoryActions.has(ownerAction?.action)
-            ? ownerAction
-            : isNaturalMemoryDeletion
-              ? { action: "FORGET_FACT", value: ownerPrompt }
-              : null;
+          // Numbered requests from Alexa's displayed .knowledge list are deterministic:
+          // "delete 6 and 8" must not fall through to ordinary chat or DEVORA.
+          const numericDeletionMatch = ownerPrompt.match(/^\s*(?:then\s+)?(?:please\s+)?(?:delete|remove|forget|erase)\s+(?:facts?\s+)?((?:#?\d+)(?:\s*(?:,|and|&)\s*#?\d+)*)\s*$/i);
+          const isNaturalMemoryDeletion = /\b(?:delete|remove|forget|erase)\b/i.test(ownerPrompt) &&
+            /\b(?:saved\s+fact|fact|memory|knowledge|saved\s+rule|rule|restriction|instruction|what\s+i\s+(?:said|saved|told))\b/i.test(ownerPrompt);
+          const resolvedOwnerAction = numericDeletionMatch
+            ? { action: "FORGET_FACT", value: numericDeletionMatch[1].replace(/#|\s/g, "") }
+            : memoryActions.has(ownerAction?.action)
+              ? ownerAction
+              : isNaturalMemoryDeletion
+                ? { action: "FORGET_FACT", value: ownerPrompt }
+                : null;
           if (resolvedOwnerAction) {
             console.log("[Owner Router] Handling Alexa knowledge action locally:", resolvedOwnerAction.action);
             const executed = await executeParsedAction(sock, msg, resolvedOwnerAction, jid);
@@ -1227,9 +1234,13 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
 
     // A numeric request keeps the legacy .forget [number] behaviour, but deletes
     // the selected database row by its real primary key rather than rewriting the table.
-    const numericIndex = /^\d+$/.test(requested) ? Number(requested) - 1 : -1;
-    let matchedRecords = numericIndex >= 0 && numericIndex < records.length
-      ? [records[numericIndex]]
+    // Accept one or several displayed list numbers, e.g. "6", "6 and 8", or "2, 4, 7".
+    const isNumericList = /^#?\d+(?:\s*(?:,|and|&)\s*#?\d+)*$/i.test(requested);
+    const numericIndexes = isNumericList
+      ? [...new Set(requested.split(/\s*(?:,|and|&)\s*/i).map(value => Number(value.replace(/#/g, "")) - 1))]
+      : [];
+    let matchedRecords = numericIndexes.length
+      ? numericIndexes.filter(index => index >= 0 && index < records.length).map(index => records[index])
       : [];
 
     if (!matchedRecords.length) {
