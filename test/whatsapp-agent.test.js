@@ -6,7 +6,7 @@ test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
   const capabilities = listWhatsAppCapabilities();
   const ids = capabilities.map(item => item.id);
   assert.equal(capabilities.length, 91);
-  assert.equal(new Set(ids).size, 90);
+  assert.equal(new Set(ids).size, 91);
 });
 
 test("at least 60 percent of protocol-eligible capabilities use native Baileys operations", () => {
