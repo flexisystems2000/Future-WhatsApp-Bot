@@ -446,7 +446,7 @@ export async function executePlatformAction(pool, ownerUserId, args) {
     throw new Error("This operation requires a clear, explicit request from the user. Do not infer permission for destructive platform changes.");
   }
   let credentials = await getCredentials(pool,ownerUserId,provider);
-  let endpoint = action.path.replace(/\\{([a-zA-Z0-9_]+)\\}/g, (_match,key) => {
+  let endpoint = action.path.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match,key) => {
     if (!action.pathParams.includes(key) || args.pathParams?.[key] === undefined) throw new Error("Missing allowed path parameter: " + key);
     return encodeURIComponent(String(args.pathParams[key]));
   });
