@@ -1210,7 +1210,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
   const normalizeJid = value => String(value || "").trim().toLowerCase().replace(/:\d+(?=@)/, "");
   const ownJids = [sock?.user?.id, sock?.user?.lid].map(normalizeJid).filter(Boolean);
   const isSelfChat = ownJids.includes(normalizeJid(jid));
-  if (!msg?.key?.fromMe || !isSelfChat || jid.endsWith("@g.us")) return false;
+  if (!msg?.key?.fromMe || jid.endsWith("@g.us")) return false;
   const approvalMatch = null;
   if (!shouldHandleGitHubIntent(text)) return false;
 
