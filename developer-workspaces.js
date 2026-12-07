@@ -139,7 +139,7 @@ export async function handleDeveloperCommand({ pool, sock, msg, text, jid, owner
 
   if (action === "help" || action === "menu") {
     await sendReply(sock, jid, msg, [
-      "🧑‍💻 DEVELOPER WORKSPACE",
+      "🛠️ DEVORA WORKSPACE",
       "",
       ".dev start — Create your private Linux microVM workspace",
       ".dev status — Check your workspace",
@@ -174,7 +174,7 @@ export async function handleDeveloperCommand({ pool, sock, msg, text, jid, owner
         return true;
       }
       await sendReply(sock, jid, msg, [
-        "🧑‍💻 YOUR DEVELOPER WORKSPACE",
+        "🛠️ YOUR DEVORA WORKSPACE",
         "Status: " + record.status,
         "Workspace: " + record.sandbox_name,
         "Last activity: " + new Date(record.last_used_at).toLocaleString("en-NG", { timeZone: "Africa/Lagos" }),
