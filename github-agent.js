@@ -49,7 +49,7 @@ function safeRepoPath(value) {
   return normalized;
 }
 
-async function githubRequest(token, endpoint, options = {}) {
+async function githubRequest(token, endpoint, options = {}, authContext = null) {
   const response = await fetch("https://api.github.com" + endpoint, {
     ...options,
     headers: {
@@ -58,12 +58,21 @@ async function githubRequest(token, endpoint, options = {}) {
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "Alexa AI",
       ...(options.headers || {})
-    }
+    },
+    signal:options.signal || AbortSignal.timeout(20000)
   });
   const body = await response.json().catch(() => ({}));
+  if (response.status === 401 && authContext?.pool && authContext?.ownerUserId && !authContext.retried) {
+    const renewed = await refreshGitHubAccessToken(authContext.pool,authContext.ownerUserId,{task:authContext.task});
+    return githubRequest(renewed,endpoint,options,{...authContext,retried:true});
+  }
   if (!response.ok) {
     const detail = body?.message || ("HTTP " + response.status);
-    throw new Error("GitHub API: " + detail);
+    const error = new Error("GitHub API: " + detail);
+    error.status = response.status;
+    if (response.status === 401) error.code = "GITHUB_REAUTH_REQUIRED";
+    if (response.status === 403) error.code = "GITHUB_PERMISSION_DENIED";
+    throw error;
   }
   return body;
 }
@@ -135,7 +144,7 @@ async function executeToolInternal(name, args, context) {
   if (name === "list_repositories") {
     // Return compact repository records so the model can see the complete result
     // instead of repeatedly requesting the same truncated response.
-    const repos = await githubRequest(token, "/user/repos?per_page=100&sort=updated&visibility=all");
+    const repos = await githubRequest(token, "/user/repos?per_page=100&sort=updated&visibility=all", {}, {pool,ownerUserId,task});
     return {
       totalReturned:repos.length,
       repositories:repos.map(r => ({ full_name:r.full_name, private:r.private })),
@@ -171,7 +180,7 @@ async function executeToolInternal(name, args, context) {
 
   if (name === "download_repository") {
     const repo = safeRepo(args.repository);
-    const meta = await githubRequest(token, "/repos/" + repo);
+    const meta = await githubRequest(token, "/repos/" + repo, {}, {pool,ownerUserId,task})
     const ref = String(args.ref || meta.default_branch || "main").trim();
     if (!ref || ref.length > 250) throw new Error("Provide a valid branch, tag, or commit reference.");
     return {
@@ -189,7 +198,7 @@ async function executeToolInternal(name, args, context) {
     const meta = await githubRequest(token, "/repos/" + repo);
     const ref = String(args.ref || meta.default_branch || "main").trim();
     const query = "?ref=" + encodeURIComponent(ref);
-    const data = await githubRequest(token, "/repos/" + repo + "/contents/" + filePath.split("/").map(encodeURIComponent).join("/") + query);
+    const data = await githubRequest(token, "/repos/" + repo + "/contents/" + filePath.split("/").map(encodeURIComponent).join("/") + query, {}, {pool,ownerUserId,task})
     if (Array.isArray(data) || data.type !== "file") throw new Error("That path is not a single file.");
     return {
       repository:repo,
@@ -205,8 +214,8 @@ async function executeToolInternal(name, args, context) {
     const repo = safeRepo(args.repository);
     const meta = await githubRequest(token, "/repos/" + repo);
     const ref = args.ref || meta.default_branch;
-    const branch = await githubRequest(token, "/repos/" + repo + "/branches/" + encodeURIComponent(ref));
-    const tree = await githubRequest(token, "/repos/" + repo + "/git/trees/" + branch.commit.sha + "?recursive=1");
+    const branch = await githubRequest(token, "/repos/" + repo + "/branches/" + encodeURIComponent(ref), {}, {pool,ownerUserId,task})
+    const tree = await githubRequest(token, "/repos/" + repo + "/git/trees/" + branch.commit.sha + "?recursive=1", {}, {pool,ownerUserId,task})
     return {
       full_name:meta.full_name,
       description:meta.description,
@@ -223,7 +232,7 @@ async function executeToolInternal(name, args, context) {
     const repo = safeRepo(args.repository);
     const filePath = safeRepoPath(args.path);
     const ref = args.ref ? "?ref=" + encodeURIComponent(args.ref) : "";
-    const data = await githubRequest(token, "/repos/" + repo + "/contents/" + filePath.split("/").map(encodeURIComponent).join("/") + ref);
+    const data = await githubRequest(token, "/repos/" + repo + "/contents/" + filePath.split("/").map(encodeURIComponent).join("/") + ref, {}, {pool,ownerUserId,task})
     if (Array.isArray(data) || !data.content || data.encoding !== "base64") throw new Error("That path is not a readable text file.");
     const content = Buffer.from(data.content, "base64").toString("utf8");
     return { path:filePath, sha:data.sha, content:clip(content, 6000) };
@@ -581,14 +590,14 @@ async function executeToolInternal(name, args, context) {
     // If a worker restarts after GitHub accepted the request but before Neon
     // saved the tool result, reuse the existing PR instead of creating a duplicate.
     const headFilter = head.includes(":") ? head : repo.split("/")[0] + ":" + head;
-    const existing = await githubRequest(token, "/repos/" + repo + "/pulls?state=all&head=" + encodeURIComponent(headFilter) + "&base=" + encodeURIComponent(base));
+    const existing = await githubRequest(token, "/repos/" + repo + "/pulls?state=all&head=" + encodeURIComponent(headFilter) + "&base=" + encodeURIComponent(base), {}, {pool,ownerUserId,task})
     const matching = existing.find(item => item.title === title);
     if (matching) return { number:matching.number, url:matching.html_url, state:matching.state, existing:true };
     const pr = await githubRequest(token, "/repos/" + repo + "/pulls", {
       method:"POST",
       headers:{"Content-Type":"application/json"},
       body:JSON.stringify({title,head,base,body})
-    });
+    }, {pool,ownerUserId,task});
     return { number:pr.number, url:pr.html_url, state:pr.state };
   }
 
