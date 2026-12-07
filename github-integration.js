@@ -365,7 +365,8 @@ export async function handleGitHubCallback({ pool, req, res, sock }) {
       "'messages',COALESCE(setting_value->'messages','[]'::jsonb) || jsonb_build_array(" +
       "jsonb_build_object('role','system','content','GitHub has been securely reconnected and the account profile was verified. Resume the saved mission now. Use its explicitly selected repository and continue from saved progress; do not repeat the failed authentication request.'))) " +
       "WHERE setting_key LIKE 'github_agent_task:%' AND setting_value->>'ownerUserId'=$1 " +
-      "AND setting_value->>'status'='blocked' AND setting_value->>'authRecoveryRequired'='true' RETURNING setting_key",
+      "AND setting_value->>'status'='blocked' AND setting_value->>'authRecoveryRequired'='true' " +
+      "AND COALESCE(setting_value->>'authRecoveryProvider','github')='github' RETURNING setting_key",
       [stateValue.ownerUserId,new Date().toISOString()]
     );
     for (const row of resumed.rows) {
