@@ -473,7 +473,11 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
     }
     case "group_status_delete":
       if (!args.messageId) throw new Error("Provide the exact Group Status messageId to delete.");
-      await sock.sendMessage(groupJid, { delete: { remoteJid: groupJid, id: String(args.messageId), fromMe: Boolean(args.fromMe), isGroupStatus: true } });
+      if (!args.__quotedMessage) throw new Error("Quote the exact Group Status post you want deleted. A message ID alone is not enough to verify that it is a Group Status.");
+      const quotedContent = args.__quotedMessage.message || {};
+      const isStatus = Boolean(quotedContent.groupStatusMessage || quotedContent.groupStatusMessageV2 || quotedContent.ephemeralMessage?.message?.groupStatusMessage || quotedContent.ephemeralMessage?.message?.groupStatusMessageV2);
+      if (!isStatus) throw new Error("The quoted item is not a recognised Group Status message; nothing was deleted.");
+      await sock.sendMessage(groupJid, { delete: { ...args.__quotedKey, remoteJid: groupJid, id: String(args.messageId), isGroupStatus: true } });
       return "Submitted the Group Status deletion request.";
     case "status_fetch":
       return "Status information: " + safeJson(await sock.fetchStatus(...(Array.isArray(args.jids) ? args.jids.map(normalizeJid).filter(Boolean) : [targetJid].filter(Boolean)))).slice(0, 3000);
@@ -487,9 +491,17 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
 
     case "smart_reactions_on": case "smart_reactions_off":
       await saveSetting(pool, "whatsapp_smart_reactions:default", { enabled: action === "smart_reactions_on", updatedAt: new Date().toISOString() });
-      return action === "smart_reactions_on" ? "Smart-reaction preference enabled. Incoming-message reaction automation still needs its event worker enabled." : "Smart reactions disabled.";
-    case "smart_reactions_test":
-      return "Smart-reaction testing is not yet connected to the incoming-message reaction worker.";
+      return action === "smart_reactions_on" ? "Smart reactions are enabled. Alexa will react only when an emoji adds value; otherwise it will do nothing." : "Smart reactions disabled.";
+    case "smart_reactions_test": {
+      const sample = text || getQuotedText(msg);
+      if (!sample) throw new Error("Provide a message or quote one so Alexa can suggest a reaction.");
+      const raw = await callAI([
+        { role: "system", content: "Suggest a WhatsApp reaction only if clearly appropriate. Avoid serious, sensitive, private, medical, financial, distressing or emergency content. Return strict JSON only: {\\"react\\":true|false,\\"emoji\\":\\"one emoji or empty\\"}. Message: " + JSON.stringify(sample) },
+        { role: "user", content: "Suggest or decline a reaction. JSON only." }
+      ]);
+      const result = parseModelJson(raw);
+      return result?.react === true && typeof result.emoji === "string" ? "Suggested reaction: " + result.emoji + " (not sent)." : "No reaction is appropriate for that message.";
+    }
     case "moderation_v1_on": case "moderation_v1_off": case "moderation_v2_on": case "moderation_v2_off": {
       const mode = action.includes("v2") ? "v2" : "v1";
       const enabled = action.endsWith("_on");
@@ -610,8 +622,9 @@ export async function handleIncomingGroupStatusModeration({ sock, pool, msg, mes
   }
 
   const warnings = setting.warnings && typeof setting.warnings === "object" ? { ...setting.warnings } : {};
-  const count = Math.min(3, (Number(warnings[senderJid]) || 0) + 1);
-  warnings[senderJid] = count;
+  const warningKey = sender.id || senderJid;
+  const count = Math.min(3, (Number(warnings[warningKey]) || 0) + 1);
+  warnings[warningKey] = count;
   setting.warnings = warnings;
   setting.warningsBeforeRemoval = 3;
   setting.updatedAt = new Date().toISOString();
@@ -619,7 +632,7 @@ export async function handleIncomingGroupStatusModeration({ sock, pool, msg, mes
   if (count < 3) {
     await sock.sendMessage(groupJid, { text: "⚠️ Group Status rule warning " + count + "/3 for @" + String(senderJid).split("@")[0] + ". Only group admins may publish Group Status updates here.", mentions: [senderJid] });
   } else {
-    await sock.groupParticipantsUpdate(groupJid, [senderJid], "remove");
+    await sock.groupParticipantsUpdate(groupJid, [sender.id || senderJid], "remove");
     await sock.sendMessage(groupJid, { text: "A participant was removed after reaching three Group Status moderation warnings." });
   }
   console.log("[WhatsApp Moderation V2] Processed unauthorized Group Status:", groupJid, statusId, "warning", count);
