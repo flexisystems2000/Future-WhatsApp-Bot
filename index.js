@@ -760,7 +760,7 @@ async function extractAndLearnFact(messageText) {
       "Never save task requests, coding/development prompts, temporary instructions, progress updates, logs, audit entries, secrets, passwords, tokens, authentication codes, or highly sensitive personal information.",
       "Casual conversation, questions, speculation, one-time events, and temporary status are not memories.",
       "Long messages and words like save, remember, record, keep, or resume are not by themselves reasons to save. If uncertain, do not save.",
-      "Return strict JSON only: {\\"save\\":true,\\"fact\\":\\"concise reusable fact\\"} or {\\"save\\":false,\\"fact\\":\\"\\"}.",
+      'Return strict JSON only: {"save":true,"fact":"concise reusable fact"} or {"save":false,"fact":""}.',
       "Message to evaluate: " + JSON.stringify(messageText)
     ].join("\n");
 
