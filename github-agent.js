@@ -13,9 +13,6 @@ const TASK_POLL_MS = 2500;
 const TASK_KEY_PREFIX = "github_agent_task:";
 const MAX_TOOL_OUTPUT = 2200;
 const GROQ_AGENT_MODEL = process.env.GROQ_REASONING_MODEL || process.env.GROQ_AGENT_MODEL || "openai/gpt-oss-120b";
-const DEVORA_MODEL = process.env.DEVORA_MODEL || "";
-const DEVORA_API_BASE_URL = process.env.DEVORA_API_BASE_URL || (DEVORA_MODEL ? "https://openrouter.ai/api/v1" : "");
-const DEVORA_API_KEY = process.env.DEVORA_API_KEY || process.env.OPENROUTER_API_KEY || "";
 const groqAgentKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(key => key.trim()).filter(Boolean);
 
 function clip(value, max = MAX_TOOL_OUTPUT) {
@@ -465,40 +462,29 @@ const toolDefinitions = [
 ];
 
 async function runModel(messages) {
-  let lastError;
-
-  // Optional dedicated coding/reasoning provider. Groq remains the automatic fallback.
-  if (DEVORA_API_BASE_URL && DEVORA_API_KEY && DEVORA_MODEL) {
-    try {
-      const client = new OpenAI({apiKey:DEVORA_API_KEY,baseURL:DEVORA_API_BASE_URL});
-      const completion = await client.chat.completions.create({
-        model:DEVORA_MODEL,messages,tools:toolDefinitions,tool_choice:"auto",temperature:0.1,max_tokens:4000
-      });
-      console.log("[DEVORA] Completed agent turn via configured model (" + DEVORA_MODEL + ").");
-      return completion;
-    } catch (error) {
-      lastError = error;
-      console.error("[DEVORA] Configured DEVORA model failed (" + DEVORA_MODEL + "); falling back to Groq:",error?.message || error);
-    }
+  if (!groqAgentKeys.length) {
+    throw new Error("DEVORA AI is not configured. Add GROQ_API_KEY (or GROQ_API_KEYS) to Render, using the same provider configuration as GitHub Ask.");
   }
 
-  if (!groqAgentKeys.length) throw lastError || new Error("DEVORA AI is not configured. Set DEVORA_MODEL with DEVORA_API_KEY (or OPENROUTER_API_KEY), or configure GROQ_API_KEY.");
+  let lastError;
   for (let attempt = 0; attempt < groqAgentKeys.length; attempt++) {
-    const index = attempt;
+    const index = (currentGroqKeyIndex + attempt) % groqAgentKeys.length;
     try {
       const client = new OpenAI({ apiKey: groqAgentKeys[index], baseURL: "https://api.groq.com/openai/v1" });
       const completion = await client.chat.completions.create({
         model: GROQ_AGENT_MODEL, messages, tools: toolDefinitions,
-        tool_choice: "auto", temperature: 0.1, max_tokens: 1400, reasoning_effort: "high", include_reasoning: false
+        tool_choice: "auto", temperature: 0.1, max_tokens: 4000,
+        reasoning_effort: "high", include_reasoning: false
       });
-      console.log(`[DEVORA] Completed reasoning/tool request via Groq (${GROQ_AGENT_MODEL}).`);
+      currentGroqKeyIndex = (index + 1) % groqAgentKeys.length;
+      console.log("[DEVORA] Completed reasoning/tool request via the existing GitHub Ask model (" + GROQ_AGENT_MODEL + ").");
       return completion;
     } catch (error) {
       lastError = error;
-      console.error(`[DEVORA] Groq reasoning model failed (${GROQ_AGENT_MODEL}):`, error?.message || error);
+      console.error("[DEVORA] GitHub Ask model failed (" + GROQ_AGENT_MODEL + "):", error?.message || error);
     }
   }
-  throw lastError || new Error("Groq DEVORA reasoning model is unavailable.");
+  throw lastError || new Error("The configured GitHub Ask reasoning model is unavailable.");
 }
 
 export function shouldHandleGitHubIntent(text) {
