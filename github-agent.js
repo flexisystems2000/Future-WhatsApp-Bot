@@ -108,7 +108,7 @@ async function getRepoWorkspace(pool, ownerUserId, repoFullName, task) {
   await sandbox.runCommand({ cmd: "mkdir", args: ["-p", path.posix.dirname(repoPath)], cwd: "/" });
   const check = await sandbox.runCommand({ cmd: "git", args: ["-C", repoPath, "rev-parse", "--is-inside-work-tree"], cwd: "/" });
   if (check.exitCode !== 0) {
-    const token = await getGitHubAccessToken(pool, ownerUserId);
+    const token = await getGitHubAccessToken(pool, ownerUserId, {task});
     const cloned = await sandbox.runCommand({
       cmd: "git",
       args: ["clone", "--depth", "1", "https://github.com/" + repoFullName + ".git", repoPath],
@@ -139,7 +139,10 @@ async function executeToolInternal(name, args, context) {
     const explicitDeleteIntent = /\b(delete|remove|destroy|revoke|cancel|terminate|drop)\b/i.test(String(task?.userRequest || ""));
     return executePlatformAction(pool,ownerUserId,{...args,explicit_user_intent:Boolean(args.explicit_user_intent && explicitDeleteIntent)});
   }
-  const token = await getGitHubAccessToken(pool, ownerUserId);
+  if (task?.repository && args && typeof args === "object" && "repository" in args) {
+    args = {...args,repository:task.repository};
+  }
+  const token = await getGitHubAccessToken(pool, ownerUserId, {task});
 
   if (name === "list_repositories") {
     // Return compact repository records so the model can see the complete result
