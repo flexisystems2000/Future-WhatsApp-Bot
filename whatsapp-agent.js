@@ -108,7 +108,7 @@ function normalizeJid(value) {
   const digits = input.replace(/[^0-9]/g, "");
   return digits.length >= 7 && digits.length <= 15 ? digits + "@s.whatsapp.net" : "";
 }
-function getQuotedKey(msg, jid) {
+function getQuotedKey(msg, jid, sock) {
   const info = msg?.message?.extendedTextMessage?.contextInfo
     || msg?.message?.imageMessage?.contextInfo
     || msg?.message?.videoMessage?.contextInfo
@@ -119,8 +119,14 @@ function getQuotedKey(msg, jid) {
     remoteJid: info.remoteJid || jid,
     id: info.stanzaId,
     participant: info.participant,
-    fromMe: false
+    fromMe: Boolean(info.participant && [sock?.user?.id, sock?.user?.lid].filter(Boolean).some(value => String(value).split(":")[0] === String(info.participant).split(":")[0]))
   };
+}
+function getQuotedText(msg) {
+  const info = msg?.message?.extendedTextMessage?.contextInfo || {};
+  const quoted = info.quotedMessage || {};
+  const inner = quoted.ephemeralMessage?.message || quoted.viewOnceMessageV2?.message || quoted;
+  return cleanString(inner.conversation || inner.extendedTextMessage?.text || inner.imageMessage?.caption || inner.videoMessage?.caption || inner.documentMessage?.caption, 500);
 }
 function requireGroup(args) {
   const groupJid = normalizeJid(args.groupJid || args.targetGroup);
@@ -208,13 +214,16 @@ export async function classifyWhatsAppIntent(prompt, callAI) {
 }
 
 async function runAction({ sock, pool, msg, jid, ownerUserId, action, args }) {
-  const quotedKey = getQuotedKey(msg, jid);
+  const quotedKey = args.__quotedKey || getQuotedKey(msg, jid, sock);
   const text = cleanString(args.text || args.message || args.caption, 4000);
   const emoji = cleanString(args.emoji || args.reaction, 16);
-  const groupJid = action.startsWith("group_") || action.startsWith("moderation_") ? requireGroup(args) : "";
+  const groupJid = action === "group_status_publish"
+    ? normalizeJid(args.groupJid || (Array.isArray(args.groupJids) ? args.groupJids[0] : ""))
+    : action.startsWith("group_") || action.startsWith("moderation_") ? requireGroup(args) : "";
   const channelJid = action.startsWith("channel_") ? requireChannel(args) : "";
   const targetJid = normalizeJid(args.targetJid || args.contactJid || args.phone || args.target);
-  const participants = (action.includes("members") || action.includes("admin") || action.includes("join_")) ? requireParticipants(args) : [];
+  const participantActions = new Set(["group_add_members","group_remove_members","group_promote_admin","group_demote_admin","group_join_approve","group_join_reject"]);
+  const participants = participantActions.has(action) ? requireParticipants(args) : [];
 
   switch (action) {
     case "group_create": {
@@ -400,7 +409,9 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args }) {
     case "message_forward":
       if (!quotedKey) throw new Error("Reply to the message you want forwarded.");
       if (!args.targetJid && !args.to) throw new Error("Please provide the recipient JID or phone number.");
-      throw new Error("Forwarding requires the original message object from the recent-message cache; this action is recognised but needs that message to be available.");
+      if (!args.__quotedMessage) throw new Error("I cannot find the original quoted message in the recent-message cache. Please forward it again and retry.");
+      await sock.sendMessage(normalizeJid(args.targetJid || args.to), { forward: args.__quotedMessage, force: true });
+      return "Forwarded the quoted message.";
     case "message_edit":
       if (!quotedKey || !text) throw new Error("Reply to your own message and provide the replacement text.");
       await sock.sendMessage(quotedKey.remoteJid, { text, edit: quotedKey });
@@ -514,7 +525,7 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args }) {
 }
 
 export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUserId, prompt, callAI }) {
-  const key = String(ownerUserId || jid);
+  const key = String(ownerUserId || "owner") + ":" + String(jid);
   const pending = pendingConfirmations.get(key);
   const normalizedPrompt = cleanString(prompt, 4000).toLowerCase();
   if (pending && Date.now() - pending.createdAt < 5 * 60 * 1000 && /^(?:confirm|yes,? confirm|go ahead|proceed)$/i.test(normalizedPrompt)) {
@@ -533,7 +544,7 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
     return true;
   }
 
-  const parsed = await classifyWhatsAppIntent(prompt, callAI);
+  const parsed = await classifyWhatsAppIntent(String(prompt || "") + (getQuotedText(msg) ? "\\nQuoted message: " + getQuotedText(msg) : ""), callAI);
   if (parsed.action === "CHAT") return false;
   if (parsed.action === "CLARIFY") {
     await sock.sendMessage(jid, { text: parsed.question || "Please clarify the WhatsApp action and its target." }, { quoted: msg });
@@ -541,6 +552,8 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   }
   const action = ACTION_BY_ID.get(parsed.action);
   if (!action) return false;
+  parsed.args.__quotedKey = getQuotedKey(msg, jid, sock);
+  parsed.args.__quotedMessage = parsed.args.__quotedKey ? (msg?.message?.extendedTextMessage?.contextInfo?.quotedMessage || null) : null;
   if (HIGH_RISK.has(action.id)) {
     pendingConfirmations.set(key, { action: action.id, args: parsed.args, createdAt: Date.now() });
     await sock.sendMessage(jid, { text: "⚠️ Please confirm this WhatsApp action:\n" + action.description + "\n\nReply with > confirm to proceed, or > cancel to stop. This confirmation expires in 5 minutes." }, { quoted: msg });
