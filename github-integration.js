@@ -31,8 +31,10 @@ export async function getGitHubAccessToken(pool, ownerUserId) {
 }
 
 function getRedirectUri() {
-  return process.env.GITHUB_REDIRECT_URI ||
-    (process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || "https://clara-assistant.onrender.com") + "/github/callback";
+  if (process.env.GITHUB_REDIRECT_URI) return process.env.GITHUB_REDIRECT_URI;
+  const base = process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL;
+  if (!base) throw new Error("Set PUBLIC_BASE_URL or RENDER_EXTERNAL_URL before starting GitHub OAuth.");
+  return base.replace(/\/$/, "") + "/github/callback";
 }
 
 function escapeHtml(value = "") {
