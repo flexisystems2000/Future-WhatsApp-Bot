@@ -104,8 +104,16 @@ async function getRepoWorkspace(pool, ownerUserId, repoFullName, task) {
   return { sandbox, repoPath };
 }
 
-async function executeTool(name, args, context) {
+async function executeToolInternal(name, args, context) {
   const { pool, ownerUserId, task } = context;
+  if (name === "get_mission_audit") {
+    const taskId = String(task?.key || "").split(":").at(-1);
+    const result = await pool.query(
+      "SELECT setting_value FROM bot_settings WHERE setting_key LIKE $1 ORDER BY updated_at DESC LIMIT 30",
+      ["devora_audit:" + ownerUserId + ":" + taskId + ":%"]
+    );
+    return {taskId,entries:result.rows.map(row => row.setting_value).reverse()};
+  }
   if (name === "list_platform_connections") return {connections:await listPlatformConnections(pool,ownerUserId)};
   if (name === "list_platform_actions") return {availableActions:await listPlatformActions()};
   if (name === "execute_platform_action") {
@@ -610,7 +618,81 @@ async function executeTool(name, args, context) {
   throw new Error("Unknown GitHub agent tool.");
 }
 
+
+// Central execution policy: model tool calls are capabilities, not instructions.
+// Every tool must be declared in the registry and every invocation is audited.
+function getToolRisk(name) {
+  if (["list_platform_connections","list_platform_actions","list_repositories","download_repository","download_repository_file","inspect_repository","read_repository_file","search_repository","prepare_repository_workspace","read_workspace_file","list_workspace_files","inspect_project","inspect_api_routes","run_project_check","get_mission_audit"].includes(name)) return "read";
+  if (["write_workspace_file","create_workspace_branch","run_workspace_command","create_workspace_checkpoint","create_mission_plan","update_mission_step"].includes(name)) return "workspace_write";
+  if (["delete_workspace_file","restore_workspace_checkpoint"].includes(name)) return "workspace_destructive";
+  if (["create_repository","execute_platform_action","create_pull_request"].includes(name)) return "external_write";
+  if (name === "prepare_publish" || name === "commit_and_push") return "publish";
+  return "unknown";
+}
+
+function assertToolPolicy(name, args, task) {
+  const declared = toolDefinitions.some(item => item?.type === "function" && item.function?.name === name);
+  if (!declared || getToolRisk(name) === "unknown") throw new Error("This tool is not registered in DEVORA's execution policy.");
+  const request = String(task?.userRequest || "");
+  if (name === "delete_workspace_file" && !/\\b(delete|remove|erase)\\b/i.test(request)) {
+    throw new Error("Deleting a workspace file requires an explicit deletion request in the user's original task.");
+  }
+  if (name === "restore_workspace_checkpoint" && !/\\b(rollback|restore|revert|recover)\\b/i.test(request)) {
+    throw new Error("Restoring a checkpoint requires an explicit rollback or recovery request.");
+  }
+  if (name === "create_pull_request" && !/\\b(create|open|submit|make)\\s+(?:a\\s+)?(?:pull request|PR)\\b/i.test(request)) {
+    throw new Error("The user has not explicitly requested a pull request.");
+  }
+  if (name === "create_repository" && !/\\b(create|make|new)\\b.{0,50}\\brepositor(?:y|ies)\\b/i.test(request)) {
+    throw new Error("Creating a GitHub repository requires an explicit repository-creation request.");
+  }
+  if (name === "execute_platform_action" && /\\b(delete|remove|destroy|revoke|cancel|terminate|drop)\\b/i.test(String(args?.action || "")) &&
+      !/\\b(delete|remove|destroy|revoke|cancel|terminate|drop)\\b/i.test(request)) {
+    throw new Error("The original user request does not authorize this destructive platform action.");
+  }
+}
+
+async function recordToolAudit(pool, task, name, args, outcome, error = null) {
+  const key = "devora_audit:" + String(task?.ownerUserId || "unknown") + ":" +
+    String(task?.key || "unknown").split(":").at(-1) + ":" + randomUUID();
+  const safeRecord = {
+    taskId:String(task?.key || "").split(":").at(-1),
+    tool:name,
+    risk:getToolRisk(name),
+    status:outcome,
+    repository:typeof args?.repository === "string" ? args.repository.slice(0,180) : null,
+    path:typeof args?.path === "string" ? args.path.slice(0,300) : null,
+    check:typeof args?.check === "string" ? args.check.slice(0,80) : null,
+    branch:typeof args?.branch === "string" ? args.branch.slice(0,180) : null,
+    error:error ? clip(String(error?.message || error),350).replace(/(?:gh[pousr]_[A-Za-z0-9_]{20,}|Bearer\\s+\\S+)/gi,"[redacted]") : null,
+    createdAt:new Date().toISOString()
+  };
+  await pool.query(
+    "INSERT INTO bot_settings (setting_key,setting_value) VALUES ($1,$2::jsonb)",
+    [key,JSON.stringify(safeRecord)]
+  );
+}
+
+async function executeTool(name, args, context) {
+  const {pool,task} = context;
+  try {
+    assertToolPolicy(name,args,task);
+    const result = await executeToolInternal(name,args,context);
+    await recordToolAudit(pool,task,name,args,"succeeded").catch(error =>
+      console.error("[DEVORA] Audit write failed:",error?.message || error)
+    );
+    return result;
+  } catch (error) {
+    await recordToolAudit(pool,task,name,args,"failed",error).catch(auditError =>
+      console.error("[DEVORA] Failure audit write failed:",auditError?.message || auditError)
+    );
+    throw error;
+  }
+}
+
 const toolDefinitions = [
+  {type:"function",function:{name:"get_mission_audit",description:"Read the recent safe operation audit for the current mission. Secrets and file contents are never included.",parameters:{type:"object",properties:{},additionalProperties:false}}},
+
 
   {type:"function",function:{name:"list_platform_connections",description:"List connected external platforms, including built-in GitHub and Vercel.",parameters:{type:"object",properties:{},additionalProperties:false}}},
   {type:"function",function:{name:"list_platform_actions",description:"List administrator-enabled API actions for configured platforms.",parameters:{type:"object",properties:{},additionalProperties:false}}},
@@ -1195,6 +1277,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "Use workspace tools to list and read the cloned project, search relevant code, write files, and run project-specific commands. Use run_workspace_command for dependency installation, builds, tests, type checks, and language tooling. It runs only allowlisted executables with argument arrays inside the isolated microVM; never attempt shell execution.",
         "For coding work, prepare the private workspace, run inspect_project, inspect relevant source/config files, understand conventions, make coherent edits, install dependencies only when needed and run the project actual checks. Fix errors and rerun checks until they pass or a genuine blocker is reached.",
         "Keep mission progress durable. Use the project map to avoid repeatedly rediscovering files. Do not claim a step passed unless tool output confirms success.",
+        "The tool registry is the execution policy. Read-only inspections may run in parallel; writes and destructive operations must follow their declared policy. Every operation is recorded in a safe audit trail that excludes secrets and file contents. If an operation fails, diagnose the exact error, make at most three targeted repair attempts for that same failing check, rerun the check, and stop with a clear blocker if it still fails.",
         "Execute normal development work autonomously: create and edit project files, install required dependencies using supported package managers, run builds/tests/lint/type checks, diagnose failures, repair code, and rerun checks without asking for routine approval.",
         "When the requested coding work is complete, call prepare_publish to validate, commit, and push the changes automatically to a dedicated feature branch. Do not wait for an APPROVE token and never push directly to the repository default branch.",
         "If a check fails, make reasonable fixes and retry. If blocked by missing credentials, unavailable services, ambiguous product requirements, or a potentially destructive action outside the user's project workspace, explain the specific blocker instead of guessing.",
