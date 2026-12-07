@@ -10,6 +10,7 @@ const MAX_TOOL_ROUNDS_PER_CHUNK = Math.min(8, Math.max(2, Number.parseInt(proces
 const MAX_CHUNK_DURATION_MS = 7 * 60 * 1000;
 const TASK_LEASE_MS = 10 * 60 * 1000;
 const TASK_POLL_MS = 2500;
+const MAX_CONCURRENT_TASKS = Math.min(4, Math.max(1, Number.parseInt(process.env.DEVORA_MAX_CONCURRENT_TASKS || "2", 10) || 2));
 const TASK_KEY_PREFIX = "github_agent_task:";
 const MAX_TOOL_OUTPUT = 2200;
 const GROQ_AGENT_MODEL = process.env.GROQ_REASONING_MODEL || process.env.GROQ_AGENT_MODEL || "openai/gpt-oss-120b";
@@ -452,6 +453,11 @@ async function executeTool(name, args, context) {
     if (!selected) throw new Error("Allowed checks: npm test, npm build, npm lint, node syntax check, python tests.");
     if (check === "node syntax check" && !args.path) throw new Error("Provide the JavaScript file path to check.");
     const result = await sandbox.runCommand({cmd:selected[0],args:selected[1],cwd:repoPath,timeoutMs:120000});
+    if (repo.toLowerCase() === "flexisystems2000/future-whatsapp-bot" && result.exitCode === 0) {
+      const passed = Array.isArray(task.selfChecks) ? task.selfChecks : [];
+      task.selfChecks = [...passed.filter(item => item.check !== check), {check,passedAt:new Date().toISOString()}];
+      await updateTask(pool,task,{selfChecks:task.selfChecks});
+    }
     return { check, exitCode:result.exitCode, stdout:clip(await result.stdout()), stderr:clip(await result.stderr()) };
   }
 
@@ -479,6 +485,12 @@ async function executeTool(name, args, context) {
 
   if (name === "prepare_publish") {
     const repo = safeRepo(args.repository);
+    if (repo.toLowerCase() === "flexisystems2000/future-whatsapp-bot") {
+      const passed = Array.isArray(task.selfChecks) ? task.selfChecks : [];
+      if (!passed.some(item => ["npm test","npm build","node syntax check"].includes(item.check))) {
+        throw new Error("Self-maintenance safety gate: run and pass npm test, npm build, or a Node.js syntax check before publishing changes to the bot itself.");
+      }
+    }
     const stateResult = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1", ["github_agent_workspace:" + ownerUserId]);
     const state = stateResult.rows[0]?.setting_value;
     if (!state?.repository || state.repository.toLowerCase() !== repo.toLowerCase() || !state.repoPath) {
@@ -1049,34 +1061,53 @@ async function processClaimedTask(pool, task) {
 }
 
 let githubAgentWorkerStarted = false;
-let githubAgentWorkerBusy = false;
+const activeGitHubAgentTasks = new Set();
+const activeGitHubAgentUsers = new Set();
+let githubAgentWorkerPolling = false;
 
 export function startGitHubAgentWorker({pool,getSocket}) {
   if (githubAgentWorkerStarted) return;
   githubAgentWorkerStarted = true;
 
   const tick = async () => {
-    if (githubAgentWorkerBusy) return;
-    const activeSocket = getSocket?.();
-    if (!activeSocket) {
-      setTimeout(tick,TASK_POLL_MS);
-      return;
-    }
-
-    githubAgentWorkerBusy = true;
+    if (githubAgentWorkerPolling) return;
+    githubAgentWorkerPolling = true;
     try {
+      const activeSocket = getSocket?.();
+      if (!activeSocket) return;
       await deliverPendingNotification(pool,activeSocket);
-      const task = await claimNextTask(pool);
-      if (task) await processClaimedTask(pool,task);
+      while (activeGitHubAgentTasks.size < MAX_CONCURRENT_TASKS) {
+        const task = await claimNextTask(pool);
+        if (!task) break;
+        if (activeGitHubAgentUsers.has(task.ownerUserId)) {
+          await updateTask(pool,task,{
+            status:"queued",
+            availableAt:new Date(Date.now() + TASK_POLL_MS).toISOString(),
+            leaseToken:null,
+            leaseUntil:null
+          });
+          break;
+        }
+        activeGitHubAgentTasks.add(task.key);
+        activeGitHubAgentUsers.add(task.ownerUserId);
+        console.log("[DEVORA] Dispatching isolated mission " + task.key + " (" +
+          activeGitHubAgentTasks.size + "/" + MAX_CONCURRENT_TASKS + " active).");
+        processClaimedTask(pool,task)
+          .catch(error => console.error("[DEVORA] Unhandled mission failure:",error?.message || error))
+          .finally(() => {
+            activeGitHubAgentTasks.delete(task.key);
+            activeGitHubAgentUsers.delete(task.ownerUserId);
+          });
+      }
     } catch (error) {
       console.error("[DEVORA] Queue worker cycle failed:", error?.message || error);
     } finally {
-      githubAgentWorkerBusy = false;
+      githubAgentWorkerPolling = false;
       setTimeout(tick,TASK_POLL_MS);
     }
   };
 
-  console.log("[DEVORA] Durable continuation worker started.");
+  console.log("[DEVORA] Durable continuation worker started (max " + MAX_CONCURRENT_TASKS + " isolated missions; one active mission per user).");
   tick();
 }
 
@@ -1184,6 +1215,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "If a check fails, make reasonable fixes and retry. If blocked by missing credentials, unavailable services, ambiguous product requirements, or a potentially destructive action outside the user's project workspace, explain the specific blocker instead of guessing.",
         "Never delete repositories, change permissions, expose secrets, or run arbitrary shell commands. Only delete individual workspace files when the user explicitly requests deletion.",
         "Ask before creating a pull request unless the user explicitly requested one.",
+        "SELF-MAINTENANCE SAFETY: When changing flexisystems2000/Future-WhatsApp-Bot itself, inspect the current implementation first, save a checkpoint, keep all changes on a dedicated non-default feature branch, and pass npm test, npm build, or a relevant Node.js syntax check before publication. Never modify the default branch, change Render settings, expose credentials, trigger production deployment, or restart the live bot as part of an autonomous mission. Report the feature branch and checks; deployment remains a separate operator action.",
         "Continue automatically across execution chunks without asking the user to send a continue command. Do not reveal internal databases, hosting providers, sandbox names, environment variables, credentials, or implementation details in user-facing messages.",
         "Do not ask the user to send a continue command. Continue until the task is complete or a genuine blocker is reached.",
         "Keep tool outputs concise and explain any checks that could not be run."
