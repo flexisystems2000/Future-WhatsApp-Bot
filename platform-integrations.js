@@ -153,6 +153,49 @@ function pendingTokenKey(ownerUserId) {
   return "platform_token_setup:" + ownerUserId;
 }
 
+function platformAuthError(provider, message) {
+  const error = new Error(message || (provider.name + " needs secure reconnection."));
+  error.code = "PLATFORM_REAUTH_REQUIRED";
+  error.status = 401;
+  error.providerId = provider.id;
+  return error;
+}
+
+async function recordPlatformAuthEvent(pool, ownerUserId, provider, event, status, detail = "") {
+  const key = "platform_auth_audit:" + ownerUserId + ":" + provider.id + ":" + Date.now() + ":" + randomBytes(3).toString("hex");
+  await pool.query(
+    "INSERT INTO bot_settings (setting_key,setting_value) VALUES ($1,$2::jsonb)",
+    [key,JSON.stringify({provider:provider.id,event,status,detail:String(detail).slice(0,300),createdAt:new Date().toISOString()})]
+  ).catch(() => {});
+}
+
+async function resumeBlockedPlatformTasks(pool, ownerUserId, providerIdValue) {
+  const result = await pool.query(
+    "UPDATE bot_settings SET setting_value = setting_value || jsonb_build_object(" +
+    "'status','queued','authRecoveryRequired',false,'authRecoveryProvider',NULL,'authRecoveryReason',NULL," +
+    "'finalAnswer',NULL,'finishedAt',NULL,'leaseToken',NULL,'leaseUntil',NULL,'lastError',NULL," +
+    "'notificationStatus','none','availableAt',to_jsonb($3::text)) || jsonb_build_object(" +
+    "'messages',COALESCE(setting_value->'messages','[]'::jsonb) || jsonb_build_array(" +
+    "jsonb_build_object('role','system','content',$4::text))) " +
+    "WHERE setting_key LIKE 'github_agent_task:%' AND setting_value->>'ownerUserId'=$1 " +
+    "AND setting_value->>'status'='blocked' AND setting_value->>'authRecoveryRequired'='true' " +
+    "AND setting_value->>'authRecoveryProvider'=$2 RETURNING setting_key",
+    [ownerUserId,providerIdValue,new Date().toISOString(),
+      "The " + providerIdValue + " connection has been securely restored and verified. Resume the saved mission from its persisted progress; do not ask the owner to repeat the original request."]
+  );
+  for (const row of result.rows) {
+    const taskId=String(row.setting_key).split(":").at(-1);
+    await pool.query(
+      "INSERT INTO bot_settings (setting_key,setting_value) VALUES ($1,$2::jsonb) ON CONFLICT (setting_key) DO NOTHING",
+      ["devora_audit:"+ownerUserId+":"+taskId+":"+providerIdValue+"-reconnected",JSON.stringify({
+        tool:"platform_auth_recovery",risk:"read",status:"verified_and_resumed",
+        provider:providerIdValue,createdAt:new Date().toISOString()
+      })]
+    );
+  }
+  return result.rowCount;
+}
+
 async function validateAndSaveBearerToken(pool, ownerUserId, provider, token) {
   if (!provider.apiBaseUrl || !provider.validationPath) {
     throw new Error("This connector needs an administrator-configured API base URL and validationPath before token sign-in.");
@@ -169,6 +212,8 @@ async function validateAndSaveBearerToken(pool, ownerUserId, provider, token) {
     encryptedCredentials:encrypt({accessToken:token,apiBaseUrl:provider.apiBaseUrl}),
     providerId:provider.id, connectedAt:new Date().toISOString()
   });
+  await recordPlatformAuthEvent(pool,ownerUserId,provider,"bearer_reconnect","succeeded","The replacement bearer credential passed its validation endpoint.");
+  await resumeBlockedPlatformTasks(pool,ownerUserId,provider.id);
 }
 
 export async function handlePendingPlatformToken({pool,sock,msg,text,jid,ownerUserId}) {
@@ -337,7 +382,9 @@ export async function handlePlatformCallback({ pool, req, res, sock }) {
       encryptedCredentials:encrypt(credentials),
       providerId:provider.id, connectedAt:new Date().toISOString()
     });
-    if (sock) await sock.sendMessage(stateData.ownerUserId,{text:"✅ " + provider.name + " is now connected to DEVORA."}).catch(() => {});
+    await recordPlatformAuthEvent(pool,stateData.ownerUserId,provider,"oauth_reconnect","succeeded","OAuth authorization completed and credentials were encrypted.");
+    const resumedTasks=await resumeBlockedPlatformTasks(pool,stateData.ownerUserId,provider.id);
+    if (sock) await sock.sendMessage(stateData.ownerUserId,{text:"✅ " + provider.name + " is now connected to DEVORA." + (resumedTasks ? "\n\nI verified the connection and resumed " + resumedTasks + " saved mission(s)." : "")}).catch(() => {});
     return res.status(200).send('<!doctype html><html><meta name="viewport" content="width=device-width"><title>Connected</title><body style="font-family:system-ui;background:#0b1220;color:#e5e7eb;padding:48px;text-align:center"><h1>✓ ' + provider.name.replace(/[&<>"]/g,"") + ' connected</h1><p>You can return to WhatsApp.</p></body></html>');
   } catch (error) {
     console.error("[Integrations] OAuth callback failed:",error?.message || error);
@@ -345,13 +392,24 @@ export async function handlePlatformCallback({ pool, req, res, sock }) {
   }
 }
 
-async function getCredentials(pool, ownerUserId, provider) {
+async function getCredentials(pool, ownerUserId, provider, options = {}) {
   const saved = await getSetting(pool, connectionKey(ownerUserId,provider.id));
   if (!saved?.encryptedCredentials) throw new Error("Connect " + provider.name + " first using .integrations connect " + provider.id + ".");
   const credentials = decrypt(saved.encryptedCredentials);
-  if (credentials.expiresAt && Number(credentials.expiresAt) <= Date.now() + 60000) {
-    if (!credentials.refreshToken || provider.authType !== "oauth2") throw new Error("Your " + provider.name + " authorisation has expired. Reconnect it with .integrations connect " + provider.id + ".");
-    const refreshed = await exchangeOAuthToken(provider,{grant_type:"refresh_token",refresh_token:credentials.refreshToken});
+  const needsRefresh = options.forceRefresh === true ||
+    (credentials.expiresAt && Number(credentials.expiresAt) <= Date.now() + 60000);
+  if (needsRefresh) {
+    if (!credentials.refreshToken || provider.authType !== "oauth2") {
+      await recordPlatformAuthEvent(pool,ownerUserId,provider,"refresh","reauthorization_required","No usable OAuth refresh credential is available.");
+      throw platformAuthError(provider,"The " + provider.name + " access credential was rejected and cannot be refreshed automatically. Secure reconnection is required.");
+    }
+    let refreshed;
+    try {
+      refreshed = await exchangeOAuthToken(provider,{grant_type:"refresh_token",refresh_token:credentials.refreshToken});
+    } catch {
+      await recordPlatformAuthEvent(pool,ownerUserId,provider,"refresh","failed","The provider rejected or could not renew the stored refresh credential.");
+      throw platformAuthError(provider,"The " + provider.name + " refresh credential is no longer valid. Secure reconnection is required.");
+    }
     const nextCredentials = {
       ...credentials,
       accessToken:refreshed.access_token,
@@ -362,6 +420,7 @@ async function getCredentials(pool, ownerUserId, provider) {
     await setSetting(pool,connectionKey(ownerUserId,provider.id),{
       ...saved,encryptedCredentials:encrypt(nextCredentials)
     });
+    await recordPlatformAuthEvent(pool,ownerUserId,provider,"refresh","succeeded","OAuth access credentials were renewed securely.");
     return nextCredentials;
   }
   return credentials;
@@ -386,8 +445,8 @@ export async function executePlatformAction(pool, ownerUserId, args) {
   if ((action.method === "DELETE" || action.allowDestructive) && args.explicit_user_intent !== true) {
     throw new Error("This operation requires a clear, explicit request from the user. Do not infer permission for destructive platform changes.");
   }
-  const credentials = await getCredentials(pool,ownerUserId,provider);
-  let endpoint = action.path.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match,key) => {
+  let credentials = await getCredentials(pool,ownerUserId,provider);
+  let endpoint = action.path.replace(/\\{([a-zA-Z0-9_]+)\\}/g, (_match,key) => {
     if (!action.pathParams.includes(key) || args.pathParams?.[key] === undefined) throw new Error("Missing allowed path parameter: " + key);
     return encodeURIComponent(String(args.pathParams[key]));
   });
@@ -401,14 +460,25 @@ export async function executePlatformAction(pool, ownerUserId, args) {
   for (const [key,value] of Object.entries(query)) url.searchParams.set(key,String(value));
   const body = selectKeys(args.body || {},action.bodyKeys,"Body");
   if (Buffer.byteLength(JSON.stringify(body),"utf8") > 20000) throw new Error("The platform request body is too large.");
-  const headers = {Accept:"application/json"};
-  headers[provider.authHeader || "Authorization"] = (provider.authHeader === "Authorization" ? (credentials.tokenType || "Bearer") + " " : "") + credentials.accessToken;
-  if (provider.apiKeyHeader) headers[provider.apiKeyHeader] = credentials.accessToken;
-  const response = await fetch(url,{
-    method:action.method,headers,
-    ...(action.method === "GET" || action.method === "DELETE" ? {} : {body:JSON.stringify(body),headers:{...headers,"Content-Type":"application/json"}}),
-    signal:AbortSignal.timeout(20000)
-  });
+  const sendRequest = activeCredentials => {
+    const headers = {Accept:"application/json"};
+    headers[provider.authHeader || "Authorization"] = (provider.authHeader === "Authorization" ? (activeCredentials.tokenType || "Bearer") + " " : "") + activeCredentials.accessToken;
+    if (provider.apiKeyHeader) headers[provider.apiKeyHeader] = activeCredentials.accessToken;
+    return fetch(url,{
+      method:action.method,
+      headers,
+      ...(action.method === "GET" || action.method === "DELETE" ? {} : {body:JSON.stringify(body),headers:{...headers,"Content-Type":"application/json"}}),
+      signal:AbortSignal.timeout(20000),
+      redirect:"error"
+    });
+  };
+  let response = await sendRequest(credentials);
+  if (response.status === 401) {
+    credentials = await getCredentials(pool,ownerUserId,provider,{forceRefresh:true});
+    response = await sendRequest(credentials);
+  }
+  if (response.status === 401) throw platformAuthError(provider,"The " + provider.name + " service rejected the renewed credential. Secure reconnection is required.");
+  if (response.status === 403) throw new Error(provider.name + " authenticated the account but denied this action. Check the account's permissions for this operation.");
   const declaredLength = Number(response.headers.get("content-length") || 0);
   if (declaredLength > MAX_RESPONSE_BYTES) throw new Error("The platform response was too large to process.");
   const raw = await response.text();
