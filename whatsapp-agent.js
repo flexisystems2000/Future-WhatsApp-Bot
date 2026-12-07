@@ -409,7 +409,7 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       const event = {
         name, description: cleanString(args.description, 500),
         startDate, endDate: args.endTime || args.endDate ? toDate(args.endTime || args.endDate, "event end") : undefined,
-        location: args.location && typeof args.location === "object" ? args.location : undefined,
+        location: args.location && typeof args.location === "object" ? args.location : typeof args.location === "string" && cleanString(args.location, 200) ? { name: cleanString(args.location, 200) } : undefined,
         isCancelled: false,
         extraGuestsAllowed: Boolean(args.extraGuestsAllowed)
       };
@@ -437,6 +437,7 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       return "Submitted the native Group Event cancellation using the original event context.";
     }
     case "group_join_requests":
+      await ensureBotGroupAdmin(sock, groupJid);
       return "Pending join requests: " + safeJson(await sock.groupRequestParticipantsList(groupJid)).slice(0, 2500);
     case "group_join_approve": case "group_join_reject":
       await ensureBotGroupAdmin(sock, groupJid);
@@ -551,7 +552,9 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       if (!quotedKey) throw new Error("Reply to the message you want forwarded.");
       if (!args.targetJid && !args.to) throw new Error("Please provide the recipient JID or phone number.");
       if (!args.__quotedMessage) throw new Error("I cannot find the original quoted message in the recent-message cache. Please forward it again and retry.");
-      await sock.sendMessage(normalizeJid(args.targetJid || args.to), { forward: args.__quotedMessage, force: true });
+      const destination = destinationJid(args, "");
+      if (!destination) throw new Error("Please provide a valid WhatsApp recipient number or JID.");
+      await sock.sendMessage(destination, { forward: args.__quotedMessage, force: true });
       return "Forwarded the quoted message.";
     case "message_edit":
       if (!quotedKey || !text) throw new Error("Reply to your own message and provide the replacement text.");
@@ -621,7 +624,7 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       const groupJids = Array.isArray(args.groupJids) ? args.groupJids.map(normalizeJid).filter(j => j.endsWith("@g.us")) : [groupJid];
       if (!groupJids.length) throw new Error("Provide at least one target group JID.");
       const content = text ? { text } : imageBuffer ? { image: imageBuffer, caption: cleanString(args.caption, 1000) } : null;
-      if (!content) throw new Error("Provide text or an image URL for the Group Status.");
+      if (!content) throw new Error("Provide text or attach an image for the Group Status.");
       await sock.sendGroupStatus(groupJids, content);
       return "Published the native Group Status.";
     }
@@ -633,8 +636,11 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       if (!isStatus) throw new Error("The quoted item is not a recognised Group Status message; nothing was deleted.");
       await sock.sendMessage(groupJid, { delete: { ...args.__quotedKey, remoteJid: groupJid, id: String(args.messageId), isGroupStatus: true } });
       return "Submitted the Group Status deletion request.";
-    case "status_fetch":
-      return "Status information: " + safeJson(await sock.fetchStatus(...(Array.isArray(args.jids) ? args.jids.map(normalizeJid).filter(Boolean) : [targetJid].filter(Boolean)))).slice(0, 3000);
+    case "status_fetch": {
+      const statusJids = Array.isArray(args.jids) ? args.jids.map(normalizeJid).filter(Boolean) : [targetJid].filter(Boolean);
+      if (!statusJids.length) throw new Error("Provide at least one WhatsApp contact number or JID whose Status information you want to fetch.");
+      return "Status information: " + safeJson(await sock.fetchStatus(...statusJids)).slice(0, 3000);
+    }
     case "status_react":
       if (!quotedKey || !emoji) throw new Error("Reply to a Status update and specify an emoji.");
       await sock.sendMessage(quotedKey.remoteJid, { react: { key: quotedKey, text: emoji } });
