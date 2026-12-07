@@ -107,18 +107,16 @@ Recommended commands:
 
 ## DEVORA parallel missions and self-maintenance
 
-The worker can run up to two isolated missions concurrently by default. Set `DEVORA_MAX_CONCURRENT_TASKS` to tune the limit (1–4). Each WhatsApp user still has at most one active mission at a time because that user's missions share one private microVM; different users run in separate microVMs. Independent read-only inspections inside a mission can also run concurrently.
+The worker can run up to two isolated missions concurrently by default. Set `DEVORA_MAX_CONCURRENT_TASKS` to tune the limit (1–4). Every mission has its own persistent Vercel Sandbox microVM and repository working tree, so multiple missions from the same WhatsApp user can run at the same time without sharing files, Git state, checkpoints, publication reviews, or sandbox lifecycle operations. Independent read-only inspections inside a mission can also run concurrently.
 
 When DEVORA changes `flexisystems2000/Future-WhatsApp-Bot` itself, publication is gated on a successful `npm test`, `npm build`, or relevant Node.js syntax check. Self-maintenance changes stay on a non-default feature branch. DEVORA does not change Render settings, deploy, or restart the live bot; those remain separate operator actions.
 
 
 ## DEVORA parallel missions and self-maintenance
 
-The worker can run up to two isolated missions concurrently by default. Set `DEVORA_MAX_CONCURRENT_TASKS` to tune the limit (1–4). Each WhatsApp user still has at most one active mission at a time because that user's missions share one private microVM; different users run in separate microVMs. Independent read-only inspections inside a mission can also run concurrently.
+The worker can run up to two isolated missions concurrently by default. Set `DEVORA_MAX_CONCURRENT_TASKS` to tune the limit (1–4). Every mission has its own persistent Vercel Sandbox microVM and repository working tree, so multiple missions from the same WhatsApp user can run at the same time without sharing files, Git state, checkpoints, publication reviews, or sandbox lifecycle operations. Independent read-only inspections inside a mission can also run concurrently.
 
 When DEVORA changes `flexisystems2000/Future-WhatsApp-Bot` itself, publication is gated on a successful `npm test`, `npm build`, or relevant Node.js syntax check. Self-maintenance changes stay on a non-default feature branch. DEVORA does not change Render settings, deploy, or restart the live bot; those remain separate operator actions.
 
 
-## Per-mission workspace isolation
 
-Every DEVORA mission now receives its own persistent Vercel Sandbox microVM and its own repository working tree, identified by a keyed, non-reversible workspace name. Multiple missions from the same WhatsApp user can therefore run concurrently without sharing files, Git state, checkpoints, publication reviews, or sandbox stop operations. Each execution chunk stops only the microVM belonging to that mission; the persistent sandbox can be resumed when the task continues. The global concurrency limit remains configurable with `DEVORA_MAX_CONCURRENT_TASKS` (1–4).
