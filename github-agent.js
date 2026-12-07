@@ -14,6 +14,7 @@ const TASK_KEY_PREFIX = "github_agent_task:";
 const MAX_TOOL_OUTPUT = 2200;
 const GROQ_AGENT_MODEL = process.env.GROQ_REASONING_MODEL || process.env.GROQ_AGENT_MODEL || "openai/gpt-oss-120b";
 const groqAgentKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(key => key.trim()).filter(Boolean);
+let currentGroqKeyIndex = 0;
 
 function clip(value, max = MAX_TOOL_OUTPUT) {
   const text = String(value ?? "");
