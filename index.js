@@ -7,6 +7,7 @@ import { Pool } from "pg";
 import { initializeDeveloperWorkspaces, handleDeveloperCommand } from "./developer-workspaces.js";
 import { handleGitHubCommand, handleGitHubCallback } from "./github-integration.js";
 import { handleVercelCommand, handleVercelCallback } from "./vercel-integration.js";
+import { handleIntegrationsCommand, handlePlatformCallback } from "./platform-integrations.js";
 import { handleGitHubAgentRequest, shouldRouteToDevora, startGitHubAgentWorker } from "./github-agent.js";
 import { buildContextMessages, mergeConversationSummary } from "./context-manager.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
@@ -907,6 +908,17 @@ async function startBot() {
         continue;
       }
 
+      // Universal platform connections are private per-user commands.
+      if (text && /^\\.integrations(?:\\s|$)/i.test(text.trim())) {
+        try {
+          await handleIntegrationsCommand({pool,sock,msg,text,jid,ownerUserId:getPromptUserId(msg,jid)});
+        } catch (error) {
+          console.error("[Integrations] Dispatch failed:",error?.message || error);
+          await sock.sendMessage(jid,{text:"❌ Integration command failed. Please try again."},{quoted:msg}).catch(() => {});
+        }
+        continue;
+      }
+
       // Remaining GitHub connection commands are handled locally.
       if (text && /^\.github(?:\s|$)/i.test(text.trim())) {
         try {
@@ -1721,6 +1733,14 @@ app.get("/vercel/callback", (req, res) => {
   handleVercelCallback({ pool, req, res, sock }).catch(error => {
     console.error("[Vercel] Callback route failed:", error?.message || error);
     if (!res.headersSent) res.status(500).send("Vercel connection could not be completed. Return to WhatsApp and try again.");
+  });
+});
+
+// Generic OAuth callback for administrator-configured platform providers.
+app.get("/integrations/callback",(req,res) => {
+  handlePlatformCallback({pool,req,res,sock}).catch(error => {
+    console.error("[Integrations] OAuth callback route failed:",error?.message || error);
+    if(!res.headersSent) res.status(500).send("Platform connection could not be completed. Return to WhatsApp and try again.");
   });
 });
 
