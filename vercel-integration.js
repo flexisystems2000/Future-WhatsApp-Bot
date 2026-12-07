@@ -60,7 +60,7 @@ async function api(token, path, options = {}) {
   if (options.teamId) url.searchParams.set("teamId", options.teamId);
   const response = await fetch(url, {
     method: options.method || "GET",
-    headers: { Authorization: "Bearer " + token, Accept: "application/json", "Content-Type": "application/json", "User-Agent": "Clara" },
+    headers: { Authorization: "Bearer " + token, Accept: "application/json", "Content-Type": "application/json", "User-Agent": "Alexa AI" },
     ...(options.body ? { body: JSON.stringify(options.body) } : {})
   });
   const raw = await response.text();
@@ -117,8 +117,8 @@ export async function handleVercelCommand({ pool, sock, msg, text, jid, ownerUse
       await setSetting(pool, "vercel_oauth_state:" + state, { ownerUserId, expiresAt: Date.now() + STATE_TTL_MS });
       const url = "https://vercel.com/integrations/" + encodeURIComponent(settings.slug) + "/new?state=" + encodeURIComponent(state);
       await sock.sendMessage(jid, {
-        text: "▲ *CONNECT YOUR VERCEL ACCOUNT*\n\nTap below to authorize Clara. This one-time link expires in 10 minutes.",
-        footer: "Clara",
+        text: "▲ *CONNECT YOUR VERCEL ACCOUNT*\n\nTap below to authorize Alexa AI. This one-time link expires in 10 minutes.",
+        footer: "Alexa AI",
         nativeFlow: [{ text: "Connect Vercel", url }]
       }, msg ? { quoted: msg } : {});
       return true;
@@ -218,7 +218,7 @@ export async function handleVercelCommand({ pool, sock, msg, text, jid, ownerUse
     if (action === "disconnect") {
       await deleteSetting(pool, "vercel_connection:" + ownerUserId);
       await deleteSetting(pool, "vercel_redeploy_pending:" + ownerUserId);
-      await reply(sock, jid, msg, "🔌 Your Vercel connection has been removed from Clara.");
+      await reply(sock, jid, msg, "🔌 Your Vercel connection has been removed from Alexa AI.");
       return true;
     }
 
@@ -253,7 +253,7 @@ export async function handleVercelCallback({ pool, req, res, sock }) {
     });
     const tokenResponse = await fetch("https://api.vercel.com/v2/oauth/access_token", {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json", "User-Agent": "Clara" },
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json", "User-Agent": "Alexa AI" },
       body: form
     });
     const tokenData = await tokenResponse.json().catch(() => ({}));
