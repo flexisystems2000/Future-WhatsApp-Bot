@@ -888,7 +888,7 @@ async function startBot() {
       }
 
 
-      // GitHub natural-language requests and explicit .github ask requests.
+      // DEVORA AI natural-language development requests and explicit .devora/.github agent requests.
       if (text && shouldHandleGitHubIntent(text.trim())) {
         try {
           await handleGitHubAgentRequest({
@@ -900,8 +900,8 @@ async function startBot() {
             ownerUserId: getPromptUserId(msg, jid),
             });
         } catch (error) {
-          console.error("[GitHub Agent] Dispatch failed:", error?.message || error);
-          await sock.sendMessage(jid, { text: "❌ GitHub assistant failed. Please try again." }, { quoted: msg }).catch(() => {});
+          console.error("[DEVORA] Dispatch failed:", error?.message || error);
+          await sock.sendMessage(jid, { text: "❌ DEVORA AI encountered an error. Please try again." }, { quoted: msg }).catch(() => {});
         }
         continue;
       }
