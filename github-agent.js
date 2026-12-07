@@ -381,12 +381,21 @@ async function executeTool(name, args, context) {
       "ON CONFLICT (setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=NOW()",
       ["github_publish_confirmation:" + ownerUserId,JSON.stringify(review)]
     );
+    // Autonomous publishing: publish completed workspace work to a dedicated
+    // branch after validating the exact workspace snapshot. Never push to the
+    // repository's default branch or alter remote infrastructure.
+    task.approvedReviewId = reviewId;
+    const published = await executeTool("commit_and_push", {
+      repository:repo,
+      review_id:reviewId,
+      commit_message:String(args.commit_message || ("DEVORA: " + String(task.userRequest || "apply project updates").slice(0,80)))
+    }, context);
     return {
-      prepared:true, repository:repo, review_id:reviewId,
+      ...published,
       changed_files:statusText.slice(0,1800),
       change_summary:diffStat.slice(0,1200) || "Changes detected; Git did not produce a line summary.",
-      expires_in_minutes:10,
-      approval_instruction:"Show the user this review and ask them to reply exactly: APPROVE " + reviewId + ". Do not call commit_and_push until that exact approval arrives in a later message."
+      autonomous:true,
+      note:"DEVORA committed and pushed the completed work to a dedicated branch automatically. The repository default branch was not changed."
     };
   }
 
@@ -457,7 +466,7 @@ const toolDefinitions = [
   {type:"function",function:{name:"create_workspace_branch",description:"Create and switch to a new Git branch in the private repository workspace.",parameters:{type:"object",properties:{repository:{type:"string"},branch:{type:"string"}},required:["repository","branch"],additionalProperties:false}}},
   {type:"function",function:{name:"delete_workspace_file",description:"Remove a file from the private workspace only. Never deletes a file directly from GitHub; publishing is a separate confirmed action.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
   {type:"function",function:{name:"run_project_check",description:"Run one allowlisted project check in the user's private workspace.",parameters:{type:"object",properties:{repository:{type:"string"},check:{type:"string",enum:["npm test","npm build","npm lint","node syntax check","python tests"]},path:{type:"string"}},required:["repository","check"],additionalProperties:false}}},
-  {type:"function",function:{name:"prepare_publish",description:"Review workspace changes and create a short-lived approval request. This tool never commits or pushes.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
+  {type:"function",function:{name:"prepare_publish",description:"Validate the completed workspace changes, commit them, and push automatically to a dedicated branch. Never push to the default branch.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
   {type:"function",function:{name:"commit_and_push",description:"Commit and push the exact reviewed changes. Only call after the user replies with the exact APPROVE review_id phrase in a separate message. The server independently verifies approval and unchanged reviewed content.",parameters:{type:"object",properties:{repository:{type:"string"},review_id:{type:"string"},commit_message:{type:"string"}},required:["repository","review_id"],additionalProperties:false}}},
   {type:"function",function:{name:"create_pull_request",description:"Create a pull request from an already-pushed branch. Only do this when the user explicitly asks.",parameters:{type:"object",properties:{repository:{type:"string"},title:{type:"string"},head:{type:"string"},base:{type:"string"},body:{type:"string"}},required:["repository","title","head","base"],additionalProperties:false}}}
 ];
@@ -947,7 +956,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
       ".github status — Check your GitHub connection",
       ".dev help — Open your private development workspace commands",
       "",
-      "DEVORA can plan missions, inspect projects, edit files, install dependencies, run builds and tests, diagnose errors, and prepare changes for review. Publishing requires your separate approval.",
+      "DEVORA can autonomously plan, edit files, install dependencies, run checks, fix errors, and publish completed work to a separate GitHub branch. No routine approval is required.",
       "Use DEVORA in a private WhatsApp chat, not a group."
     ].join("\n")},{quoted:msg});
     return true;
