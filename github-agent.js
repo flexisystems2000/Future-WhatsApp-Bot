@@ -215,7 +215,7 @@ async function executeToolInternal(name, args, context) {
 
   if (name === "inspect_repository") {
     const repo = safeRepo(args.repository);
-    const meta = await githubRequest(token, "/repos/" + repo);
+    const meta = await githubRequest(token, "/repos/" + repo, {}, {pool,ownerUserId,task})
     const ref = args.ref || meta.default_branch;
     const branch = await githubRequest(token, "/repos/" + repo + "/branches/" + encodeURIComponent(ref), {}, {pool,ownerUserId,task})
     const tree = await githubRequest(token, "/repos/" + repo + "/git/trees/" + branch.commit.sha + "?recursive=1", {}, {pool,ownerUserId,task})
@@ -770,6 +770,7 @@ async function recordToolAudit(pool, task, name, args, outcome, error = null) {
 async function executeTool(name, args, context) {
   const {pool,task} = context;
   try {
+    if (task?.repository && args && typeof args === "object" && "repository" in args) args = {...args,repository:task.repository};
     assertToolPolicy(name,args,task);
     const result = await executeToolInternal(name,args,context);
     await recordToolAudit(pool,task,name,args,"succeeded").catch(error =>
@@ -1473,7 +1474,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         [TASK_KEY_PREFIX + "%",ownerUserId]
       );
       previousMission = previous.rows[0]?.setting_value || null;
-      if (explicitRepository && previousMission?.repository && String(previousMission.repository).toLowerCase() !== explicitRepository.toLowerCase()) previousMission = null;
+      if (explicitRepository && String(previousMission?.repository || "").toLowerCase() !== explicitRepository.toLowerCase()) previousMission = null;
     }
     const baseMessages = previousMission?.messages?.length
       ? [
@@ -1514,6 +1515,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         change_summary:pendingPublishReview.diffStat,
         expires_at:new Date(Number(pendingPublishReview.expiresAt)).toISOString()
       })}] : []),
+      ...(explicitRepository ? [{role:"system",content:"AUTHORITATIVE REPOSITORY SELECTION: The owner explicitly specified " + explicitRepository + " in the latest request. This repository is authoritative for this mission. Never substitute another repository from old conversation history, task summaries, examples, or assumptions. Pass this exact repository to every repository tool."}] : []),
       {role:"user",content:userRequest}
     ];
 
