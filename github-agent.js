@@ -74,11 +74,11 @@ function taskWorkspaceSuffix(task) {
 }
 
 function workspaceStateKey(ownerUserId, task) {
-  return workspaceStateKey(ownerUserId, task) + ":" + taskWorkspaceSuffix(task);
+  return "github_agent_workspace:" + ownerUserId + ":" + taskWorkspaceSuffix(task);
 }
 
 function publishReviewKey(ownerUserId, task) {
-  return publishReviewKey(ownerUserId, task) + ":" + taskWorkspaceSuffix(task);
+  return "github_publish_confirmation:" + ownerUserId + ":" + taskWorkspaceSuffix(task);
 }
 
 async function getRepoWorkspace(pool, ownerUserId, repoFullName, task) {
@@ -1169,7 +1169,10 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
   let approvedReviewId = null;
   let pendingPublishReview = null;
   if (approvalMatch) {
-    const pendingResult = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1", [publishReviewKey(ownerUserId, task)]);
+    const pendingResult = await pool.query(
+      "SELECT setting_value FROM bot_settings WHERE setting_key LIKE $1 AND setting_value->>'reviewId'=$2 ORDER BY updated_at DESC LIMIT 1",
+      ["github_publish_confirmation:" + ownerUserId + ":%",approvalMatch[1]]
+    );
     pendingPublishReview = pendingResult.rows[0]?.setting_value || null;
     if (!pendingPublishReview || String(pendingPublishReview.reviewId || "").toLowerCase() !== approvalMatch[1].toLowerCase() || Number(pendingPublishReview.expiresAt) < Date.now()) {
       await sock.sendMessage(jid,{text:"That publication approval is invalid or expired. Ask me to prepare a fresh publication review."},{quoted:msg});
