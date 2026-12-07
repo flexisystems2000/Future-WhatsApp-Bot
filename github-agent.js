@@ -775,12 +775,6 @@ async function claimNextTask(pool) {
       "   (t.setting_value->>'status' = 'queued' AND COALESCE(NULLIF(t.setting_value->>'availableAt','')::timestamptz, NOW()) <= NOW())" +
       "   OR (t.setting_value->>'status' = 'running' AND COALESCE(NULLIF(t.setting_value->>'leaseUntil','')::timestamptz, NOW()) < NOW())" +
       " )" +
-      " AND NOT EXISTS (" +
-      "   SELECT 1 FROM bot_settings r WHERE r.setting_key LIKE $1" +
-      "   AND r.setting_value->>'status' = 'running'" +
-      "   AND r.setting_value->>'ownerUserId' = t.setting_value->>'ownerUserId'" +
-      "   AND COALESCE(NULLIF(r.setting_value->>'leaseUntil','')::timestamptz, NOW()) > NOW()" +
-      " )" +
       " ORDER BY COALESCE(NULLIF(t.setting_value->>'createdAt','')::timestamptz, NOW())" +
       " FOR UPDATE OF t SKIP LOCKED LIMIT 1" +
       ")" +
