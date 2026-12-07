@@ -23,6 +23,43 @@ function getWorkspaceName(ownerUserId) {
   return "fwb-user-" + digest.slice(0, 24);
 }
 
+function getTaskWorkspaceName(ownerUserId, taskId) {
+  const key = Buffer.from(process.env.AUTH_ENCRYPTION_KEY || "", "base64");
+  if (key.length !== 32) throw new Error("Workspace identity key is unavailable.");
+  const digest = createHmac("sha256", key)
+    .update(String(ownerUserId) + ":devora-task:" + String(taskId))
+    .digest("hex");
+  return "fwb-task-" + digest.slice(0, 24);
+}
+
+async function ensureTaskWorkspace(ownerUserId, taskId) {
+  if (!ownerUserId || !taskId) throw new Error("A task-specific workspace identity is required.");
+  const config = getVercelConfig();
+  const name = getTaskWorkspaceName(ownerUserId, taskId);
+  try {
+    const sandbox = await getSandboxByName(name, config);
+    return {sandbox,name,created:false};
+  } catch {
+    let sandbox;
+    try {
+      sandbox = await Sandbox.create({
+        name,
+        ...sandboxAuth(config),
+        image: "vercel/sandbox/universal",
+        resources: { vcpus: 1 },
+        region: "cpt1",
+        timeout: 45 * 60 * 1000,
+        persistent: true,
+        networkPolicy: "allow-all",
+        tags: { product: "future-whatsapp-bot", workspace: name, isolation: "devora-task" }
+      });
+    } catch (createError) {
+      sandbox = await getSandboxByName(name, config).catch(() => { throw createError; });
+    }
+    return {sandbox,name,created:true};
+  }
+}
+
 function sandboxAuth(config) {
   return { token: config.token, teamId: config.teamId, projectId: config.projectId };
 }
@@ -93,12 +130,23 @@ async function ensureWorkspace(pool, ownerUserId) {
   return { sandbox, record: result.rows[0], created: true };
 }
 
-export async function getDeveloperSandbox(pool, ownerUserId) {
+export async function getDeveloperSandbox(pool, ownerUserId, taskId = null) {
+  if (taskId) {
+    const workspace = await ensureTaskWorkspace(ownerUserId, taskId);
+    return workspace.sandbox;
+  }
   const workspace = await ensureWorkspace(pool, ownerUserId);
   return workspace.sandbox;
 }
 
-export async function stopDeveloperSandbox(pool, ownerUserId) {
+export async function stopDeveloperSandbox(pool, ownerUserId, taskId = null) {
+  if (taskId) {
+    const name = getTaskWorkspaceName(ownerUserId, taskId);
+    const sandbox = await getSandboxByName(name, getVercelConfig()).catch(() => null);
+    if (!sandbox) return false;
+    await sandbox.stop();
+    return true;
+  }
   const record = await getWorkspaceRecord(pool, ownerUserId);
   if (!record) return false;
   const sandbox = await getSandboxByName(record.sandbox_name, getVercelConfig());
