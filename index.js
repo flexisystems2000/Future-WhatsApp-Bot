@@ -257,7 +257,7 @@ async function classifyOwnerPrompt(prompt) {
     return {route:route === "DEVELOPER" ? "developer" : "chat",missionIntent:null};
   } catch (error) {
     console.warn("[Owner Router] Classification failed; using normal chat safely:", error?.message || error);
-    return "chat";
+    return {route:"chat",missionIntent:null};
   }
 }
 
