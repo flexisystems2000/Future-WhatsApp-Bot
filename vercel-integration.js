@@ -22,8 +22,10 @@ function decryptToken(payload) {
   return Buffer.concat([decipher.update(Buffer.from(data, "base64")), decipher.final()]).toString("utf8");
 }
 function redirectUri() {
-  const base = process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || "https://clara-assistant.onrender.com";
-  return process.env.VERCEL_REDIRECT_URI || base.replace(/\/$/, "") + "/vercel/callback";
+  if (process.env.VERCEL_REDIRECT_URI) return process.env.VERCEL_REDIRECT_URI;
+  const base = process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL;
+  if (!base) throw new Error("Set PUBLIC_BASE_URL or RENDER_EXTERNAL_URL before starting Vercel OAuth.");
+  return base.replace(/\/$/, "") + "/vercel/callback";
 }
 function config() {
   const clientId = process.env.VERCEL_CLIENT_ID;
