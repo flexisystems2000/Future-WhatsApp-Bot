@@ -911,29 +911,12 @@ async function startBot() {
         continue;
       }
 
-      // Local public commands must bypass Away Mode and group auto-sleep.
-      // They are handled here before any conversation-state filters or AI calls.
-      if (!isFromMe && text && /^\.(?:menu|help|unmute)$/i.test(text.trim())) {
-        const localCommand = text.trim().toLowerCase();
-        console.log(`[Commands] Public local command received: ${localCommand}`);
-        try {
-          const handled = await handlePublicCommands(sock, msg, localCommand, jid, false);
-          console.log(`[Commands] Public local command completed: ${localCommand} handled=${handled}`);
-        } catch (error) {
-          console.error(`[Commands] Public local command failed: ${localCommand}`, error);
-        }
+      // Dot commands are private owner controls. Ignore command-like messages from everyone else.
+      // Ordinary unprefixed messages remain eligible for normal AI replies.
+      if (!isFromMe && text && /^\./.test(text.trim())) {
+        console.log(`[Commands] Ignoring non-owner dot-command in chat: ${jid}`);
         continue;
       }
-
-      if (!isFromMe && text && /^\.prompt(?:\s|$)/i.test(text.trim())) {
-        try {
-          await handlePromptCommand(sock, msg, text, jid);
-        } catch (error) {
-          console.error("[Commands] Public .prompt failed:", error);
-        }
-        continue;
-      }
-
 
       // The > prefix is the owner's general AI interface. Route development work
       // to DEVORA; send conversational and informational requests to the normal AI.
@@ -1116,11 +1099,6 @@ async function startBot() {
         if (Math.random() < 0.20) {
           extractAndLearnFact(text).catch(e => console.error(e));
         }
-      }
-
-      if (text.startsWith(".")) {
-        const handledPublic = await handlePublicCommands(sock, msg, text, jid, isFromMe);
-        if (handledPublic) continue;
       }
 
       // Muted chats are filtered at the top of inbound processing.
