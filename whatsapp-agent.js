@@ -120,7 +120,7 @@ const ACTION_ARGUMENTS = {
   group_leave: "groupJid",
   group_poll: "groupJid, question, options[], selectableCount?",
   group_event: "groupJid, name, startTime, description?, endTime?, location?",
-  group_event_cancel: "groupJid, name, startTime",
+  group_event_cancel: "quoted original native Group Event; groupJid can be taken from the quote",
   group_join_requests: "groupJid",
   group_join_approve: "groupJid, participants[]",
   group_join_reject: "groupJid, participants[]",
