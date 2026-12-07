@@ -7,7 +7,7 @@ import { Pool } from "pg";
 import { initializeDeveloperWorkspaces, handleDeveloperCommand } from "./developer-workspaces.js";
 import { handleGitHubCommand, handleGitHubCallback } from "./github-integration.js";
 import { handleVercelCommand, handleVercelCallback } from "./vercel-integration.js";
-import { handleIntegrationsCommand, handlePlatformCallback } from "./platform-integrations.js";
+import { handleIntegrationsCommand, handlePlatformCallback, handlePendingPlatformToken } from "./platform-integrations.js";
 import { handleGitHubAgentRequest, startGitHubAgentWorker } from "./github-agent.js";
 import { buildContextMessages, mergeConversationSummary } from "./context-manager.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
@@ -866,6 +866,13 @@ async function startBot() {
         .filter(Boolean);
       const isSelfChat = ownJids.includes(currentChatJid);
       const isGroup = jid.endsWith('@g.us');
+
+      // Consume a pending API token before any AI/history processing.
+      // The credential is never added to conversation history or forwarded to a model.
+      if (isFromMe && isSelfChat && !isGroup && text &&
+          await handlePendingPlatformToken({pool,sock,msg,text,jid,ownerUserId:getPromptUserId(msg,jid)})) {
+        continue;
+      }
 
       // 1. Universal Disappearing Messages Reset
       if (!isFromMe && !state.checkedChats.has(jid)) {
