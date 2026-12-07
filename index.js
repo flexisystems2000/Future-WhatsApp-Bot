@@ -698,7 +698,7 @@ async function parseNaturalCommand(userText) {
     1. "REMEMBER_FACT": Owner wants to add a new text fact (e.g., "save that pen costs 2k", "remember that delivery is free").
     2. "SHOW_KNOWLEDGE": Owner wants to view all facts (e.g., "show facts", "list knowledge").
     3. "SHOW_MEDIA": Owner wants to view archived images (e.g., "show media vault", "list images").
-    4. "FORGET_FACT": Owner wants to delete a fact by index number (e.g., "forget item 2", "delete fact 1").
+    4. "FORGET_FACT": Owner wants to delete a saved fact by index OR by describing its content (e.g., "forget item 2", "delete fact 1", "remove the old GitHub restriction", "forget the rule saying GitHub commands are still in development"). If the owner says only "delete it" or "forget that" and there is no identifiable fact in the request, return {"action":"NONE"} so the bot can ask which fact.
     5. "SET_AWAY_ON": Owner wants to activate away mode (e.g., "turn on away mode", "enable auto reply").
     6. "SET_AWAY_OFF": Owner wants to deactivate away mode (e.g., "turn off away mode", "disable auto reply").
     7. "MUTE_CHAT": Owner wants to mute the current chat (e.g., "mute this chat", "be quiet here").
@@ -983,6 +983,17 @@ async function startBot() {
         }
 
         try {
+          // Alexa's own memory-management requests must be handled before DEVORA routing.
+          // This keeps ordinary owner requests such as "forget that saved rule" in the
+          // main assistant, rather than treating the word "delete" as a coding task.
+          const ownerAction = await parseNaturalCommand(ownerPrompt);
+          const memoryActions = new Set(["REMEMBER_FACT", "SHOW_KNOWLEDGE", "FORGET_FACT"]);
+          if (memoryActions.has(ownerAction?.action)) {
+            console.log("[Owner Router] Handling Alexa knowledge action locally:", ownerAction.action);
+            const executed = await executeParsedAction(sock, msg, ownerAction, jid);
+            if (executed) continue;
+          }
+
           const classification = await classifyOwnerPrompt(ownerPrompt);
           if (classification.route === "developer") {
             console.log("[Owner Router] Routed > request to DEVORA (" + (classification.missionIntent || "development") + ").");
@@ -1193,15 +1204,28 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
   }
 
   if (action === "FORGET_FACT" && value) {
-    const index = parseInt(value) - 1;
     const knowledge = await loadKnowledge();
-    if (isNaN(index) || index < 0 || index >= knowledge.length) {
-      await sock.sendMessage(jid, { text: "❌ Invalid fact index." }, { quoted: msg });
-      return true;
+    const requested = String(value).trim();
+    const numericIndex = /^\\d+$/.test(requested) ? Number(requested) - 1 : -1;
+    let index = numericIndex;
+    if (index < 0 || index >= knowledge.length) {
+      const needle = requested.toLowerCase().replace(/^(?:the|a|an)\\s+/, "").trim();
+      const matches = knowledge.map((fact, i) => ({ fact, i }))
+        .filter(item => needle.length >= 5 && (item.fact.toLowerCase().includes(needle) || needle.split(/\\s+/).filter(word => word.length > 3).filter(word => item.fact.toLowerCase().includes(word)).length >= 2));
+      if (matches.length === 1) index = matches[0].i;
+      else {
+        const choices = matches.length > 1
+          ? matches.map(item => `• ${item.fact}`).join("\\n")
+          : knowledge.map((fact, i) => `${i + 1}. ${fact}`).join("\\n");
+        await sock.sendMessage(jid, { text: matches.length > 1
+          ? "I found more than one matching saved fact. Which one should I remove?\\n\\n" + choices
+          : "I couldn't identify the saved fact to remove. Here are the saved facts; tell me its number or describe it more clearly.\\n\\n" + choices }, { quoted: msg });
+        return true;
+      }
     }
     const removed = knowledge.splice(index, 1);
     await saveKnowledge(knowledge);
-    await sock.sendMessage(jid, { text: `🗑️ *Removed:* "${removed[0]}"` }, { quoted: msg });
+    await sock.sendMessage(jid, { text: `🗑️ *Removed from Alexa's memory:* "${removed[0]}"` }, { quoted: msg });
     return true;
   }
 
