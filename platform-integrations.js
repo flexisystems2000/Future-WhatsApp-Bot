@@ -165,7 +165,7 @@ export async function listPlatformActions() {
   return loadProviders().map(provider => ({
     provider:provider.id,
     name:provider.name,
-    actions:provider.actions.map(({id,description,method,allowDestructive}) => ({id,description,method,requiresExplicitIntent:method === "DELETE" || allowDestructive}))
+    actions:provider.actions.map(({id,description,method,pathParams,queryKeys,bodyKeys,allowDestructive}) => ({id,description,method,pathParams,queryKeys,bodyKeys,requiresExplicitIntent:method === "DELETE" || allowDestructive}))
   }));
 }
 
@@ -363,6 +363,7 @@ export async function executePlatformAction(pool, ownerUserId, args) {
   const query = selectKeys(args.query || {},action.queryKeys,"Query");
   for (const [key,value] of Object.entries(query)) url.searchParams.set(key,String(value));
   const body = selectKeys(args.body || {},action.bodyKeys,"Body");
+  if (Buffer.byteLength(JSON.stringify(body),"utf8") > 20000) throw new Error("The platform request body is too large.");
   const headers = {Accept:"application/json"};
   headers[provider.authHeader || "Authorization"] = (provider.authHeader === "Authorization" ? (credentials.tokenType || "Bearer") + " " : "") + credentials.accessToken;
   if (provider.apiKeyHeader) headers[provider.apiKeyHeader] = credentials.accessToken;
@@ -371,6 +372,8 @@ export async function executePlatformAction(pool, ownerUserId, args) {
     ...(action.method === "GET" || action.method === "DELETE" ? {} : {body:JSON.stringify(body),headers:{...headers,"Content-Type":"application/json"}}),
     signal:AbortSignal.timeout(20000)
   });
+  const declaredLength = Number(response.headers.get("content-length") || 0);
+  if (declaredLength > MAX_RESPONSE_BYTES) throw new Error("The platform response was too large to process.");
   const raw = await response.text();
   if (Buffer.byteLength(raw,"utf8") > MAX_RESPONSE_BYTES) throw new Error("The platform response was too large to process.");
   let result;
