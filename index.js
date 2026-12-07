@@ -232,11 +232,18 @@ function makeAIClient(apiKey, baseURL) {
 function hasExplicitDevelopmentAction(prompt) {
   const value = String(prompt || "").trim().toLowerCase();
   if (!value) return false;
-  // Questions asking only how/why something works should remain ordinary conversation.
+
+  // A request for an explanation or sample is not an instruction to change a project.
   if (/^(?:how|why|what)\s+(?:do|does|did|can|could|would|should|is|are)\s+i\b/.test(value)) return false;
-  const action = /\b(?:build|create|develop|implement|code|program|fix|debug|repair|edit|modify|update|refactor|rewrite|upgrade|integrate|add|remove|delete|inspect|review|audit|analy[sz]e|test|run|execute|install|configure|commit|push|publish|deploy|migrate|scaffold)\b/;
-  const target = /\b(?:repo(?:sitory)?|codebase|project|website|web\s*app|application|app|bot|server|backend|frontend|api|database|feature|function|module|file|script|source\s*code|tests?|build|deployment|github|vercel|render|neon|firebase|supabase)\b/;
-  return action.test(value) && target.test(value);
+  if (/^(?:explain|teach|describe|define|show me|give me)\b/.test(value)) return false;
+
+  const action = /\b(?:build|create|develop|implement|code|program|fix|debug|repair|edit|modify|update|refactor|rewrite|upgrade|integrate|add|remove|delete|inspect|review|audit|analy[sz]e|test|run|execute|install|configure|commit|push|publish|deploy|migrate|scaffold|set\s*up)\b/;
+  const target = /\b(?:repo(?:sitory)?|codebase|project|website|web\s*app|application|app|bot|server|backend|frontend|api|database|feature|function|module|file|script|source\s*code|tests?|build|deployment|github|vercel|render|neon|firebase|supabase|my\s+code|my\s+files|my\s+website|my\s+app|my\s+bot|my\s+project)\b/;
+  const requestLead = /\b(?:please|can you|could you|would you|i want you to|i need you to|help me|go ahead and|please go ahead and)\b/;
+  const imperativeProjectWork = action.test(value) && target.test(value);
+  const explicitRequest = requestLead.test(value) && action.test(value) && (target.test(value) || /\b(?:it|this|that|the same project|existing project)\b/.test(value));
+  const projectReference = /\b(?:my|this|the)\s+(?:repo(?:sitory)?|codebase|project|website|web\s*app|application|app|bot|server|backend|frontend|api|database|code|files?)\b/.test(value) && action.test(value);
+  return imperativeProjectWork || explicitRequest || projectReference;
 }
 
 // AI classification handles nuance; explicit build/change/run intent always reaches DEVORA.
