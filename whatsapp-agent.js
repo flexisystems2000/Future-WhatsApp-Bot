@@ -542,7 +542,7 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
   }
 }
 
-export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUserId, prompt, callAI, recentMessagesById }) {
+export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUserId, prompt, callAI, recentMessagesById, downloadMedia }) {
   const key = String(ownerUserId || "owner") + ":" + String(jid);
   const pending = pendingConfirmations.get(key);
   const normalizedPrompt = cleanString(prompt, 4000).toLowerCase();
@@ -583,7 +583,7 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   }
   try {
     const imageActions = new Set(["group_picture","channel_picture","profile_picture","sticker_create","image_send","status_image","group_status_publish"]);
-    const imageBuffer = imageActions.has(action.id) && typeof arguments !== "undefined" ? await undefined : null;
+    const imageBuffer = imageActions.has(action.id) && typeof downloadMedia === "function" ? await downloadMedia() : null;
     const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: action.id, args: parsed.args, callAI, imageBuffer });
     await sock.sendMessage(jid, { text: "✅ " + result }, { quoted: msg });
   } catch (error) {
