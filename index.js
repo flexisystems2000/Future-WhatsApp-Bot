@@ -936,6 +936,18 @@ async function startBot() {
         // Handle owner dot-commands locally; never send them to the AI parser.
         // Exact .menu/.help gets a fast path independent of Groq.
         const trimmedCommandText = text.trim();
+        if (isSelfChat && !isGroup && /^\\.mute$/i.test(trimmedCommandText)) {
+          state.ownerMuted = true;
+          await saveRuntimeSettings();
+          await sock.sendMessage(jid,{text:"🔇 DEVORA public auto-replies are muted. Your > instructions will still work."},{quoted:msg});
+          continue;
+        }
+        if (isSelfChat && !isGroup && /^\\.unmute$/i.test(trimmedCommandText)) {
+          state.ownerMuted = false;
+          await saveRuntimeSettings();
+          await sock.sendMessage(jid,{text:"🔊 DEVORA public auto-replies are enabled again."},{quoted:msg});
+          continue;
+        }
         if (trimmedCommandText.startsWith(".")) {
           if (hasImage) {
             const savedInstruction = await archiveMediaWithAutoInstruction(hasImage, trimmedCommandText);
@@ -1054,7 +1066,8 @@ async function startBot() {
         if (handledPublic) continue;
       }
 
-      // Check if muted
+      // Owner mute suppresses ordinary customer replies; the owner > prefix is handled earlier.
+      if (state.ownerMuted) continue;
       if (state.mutedChats.has(jid)) continue;
 
       // Handle Incoming Customer Images with Groq Vision
