@@ -1214,14 +1214,23 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
 
     // A numeric request keeps the legacy .forget [number] behaviour, but deletes
     // the selected database row by its real primary key rather than rewriting the table.
-    const numericIndex = /^\\d+$/.test(requested) ? Number(requested) - 1 : -1;
+    const numericIndex = /^\d+$/.test(requested) ? Number(requested) - 1 : -1;
     let matchedRecords = numericIndex >= 0 && numericIndex < records.length
       ? [records[numericIndex]]
       : [];
 
     if (!matchedRecords.length) {
       try {
-        const candidateFacts = records.map(row => ({ id: row.id, fact: row.fact }));
+        // Only send plausible text matches to the reasoning model, not unrelated saved facts.
+        const terms = requested.toLowerCase().match(/[a-z0-9]{3,}/g) || [];
+        const stopWords = new Set(["the","and","that","this","with","from","about","fact","rule","saved","memory","delete","remove","forget","please","what","which","said","told","gave","you","for","are","was","were","still"]);
+        const keywords = [...new Set(terms.filter(word => !stopWords.has(word)))];
+        const candidates = records.filter(row => {
+          const factText = String(row.fact || "").toLowerCase();
+          return keywords.some(word => factText.includes(word));
+        });
+        if (!candidates.length) throw new Error("No database facts share a meaningful term with the deletion request.");
+        const candidateFacts = candidates.map(row => ({ id: row.id, fact: row.fact }));
         const matchCompletion = await createAICompletion([
           {
             role: "system",
@@ -1232,8 +1241,8 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
               "If two records are duplicates or paraphrases of the same requested rule, return both IDs.",
               "Do not select facts that are merely related, mention the same platform for a different reason, or contain unrelated personal/business information.",
               "If no clear match exists, return an empty ids array. Do not guess.",
-              "Return strict JSON only: {\\"ids\\":[integer,...],\\"confidence\\":\\"high\\"|\\"low\\"|\\"none\\"}."
-            ].join("\\n")
+              "Return strict JSON only: {\"ids\":[integer,...],\"confidence\":\"high\"|\"low\"|\"none\"}."
+            ].join("\n")
           },
           {
             role: "user",
@@ -1241,12 +1250,12 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
           }
         ], { reasoning: true, maxTokens: 220, temperature: 0 });
         const raw = String(matchCompletion.choices?.[0]?.message?.content || "").trim();
-        const jsonText = raw.match(/\\{[\\s\\S]*\\}/)?.[0];
+        const jsonText = raw.match(/\{[\s\S]*\}/)?.[0];
         const parsed = jsonText ? JSON.parse(jsonText) : null;
         const ids = Array.isArray(parsed?.ids) ? parsed.ids.map(Number).filter(Number.isSafeInteger) : [];
         if (parsed?.confidence === "high" && ids.length) {
           const idSet = new Set(ids);
-          matchedRecords = records.filter(row => idSet.has(Number(row.id)));
+          matchedRecords = candidates.filter(row => idSet.has(Number(row.id)));
         }
       } catch (error) {
         console.error("[Alexa Memory] Semantic database matching failed:", error?.message || error);
@@ -1279,10 +1288,10 @@ async function executeParsedAction(sock, msg, parsedCommand, jid) {
       return true;
     }
 
-    const deletedList = deleted.rows.map(row => `• "${row.fact}"`).join("\\n");
+    const deletedList = deleted.rows.map(row => `• "${row.fact}"`).join("\n");
     const confirmation = deleted.rowCount === 1
-      ? `Oya, I've deleted this saved fact from Alexa's database:\\n${deletedList}`
-      : `Oya, I've deleted these matching saved facts from Alexa's database:\\n${deletedList}`;
+      ? `Oya, I've deleted this saved fact from Alexa's database:\n${deletedList}`
+      : `Oya, I've deleted these matching saved facts from Alexa's database:\n${deletedList}`;
     await sock.sendMessage(jid, { text: "🗑️ " + confirmation }, { quoted: msg });
     return true;
   }
