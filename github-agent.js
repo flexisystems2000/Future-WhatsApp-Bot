@@ -980,6 +980,9 @@ async function deliverPendingNotification(pool, sock) {
   const task = await claimPendingNotification(pool);
   if (!task) return false;
   try {
+    if (task.authRecoveryRequired) {
+      await handleGitHubCommand({pool,sock,msg:null,text:".github connect",jid:task.jid,ownerUserId:task.ownerUserId});
+    }
     await sock.sendMessage(task.jid, { text:String(task.finalAnswer || "Your DEVORA task has finished.").slice(0,3500) });
     await pool.query(
       "UPDATE bot_settings SET setting_value = setting_value || $1::jsonb, updated_at = NOW() " +
@@ -1084,7 +1087,7 @@ async function executePendingToolCalls(pool, task) {
         const result = await executeTool(call.function.name,args,{pool,ownerUserId:task.ownerUserId,task});
         return {call,result};
       } catch (error) {
-        return {call,result:{error:String(error?.message || error).slice(0,500)}};
+        return {call,result:{error:String(error?.message || error).slice(0,500)},authRecoveryRequired:error?.code === "GITHUB_REAUTH_REQUIRED"};
       }
     }));
     for (const {call,result} of outputs) {
@@ -1094,10 +1097,17 @@ async function executePendingToolCalls(pool, task) {
         content:clip(JSON.stringify(result),MAX_TOOL_OUTPUT)
       });
     }
+    const authRecoveryRequired=outputs.some(item=>item.authRecoveryRequired);
     await updateTask(pool,task,{
       messages:task.messages,
+      authRecoveryRequired:authRecoveryRequired || Boolean(task.authRecoveryRequired),
+      authRecoveryReason:authRecoveryRequired ? "GitHub rejected the saved access token and no valid refresh was available." : task.authRecoveryReason || null,
       leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
     });
+    if (authRecoveryRequired) {
+      await finishTask(pool,task,"blocked","GitHub requires secure account reauthorization. I’m starting the private GitHub connection flow now. After you authorize it, I’ll verify repository access and resume this saved mission automatically.");
+      return false;
+    }
     console.log("[DEVORA] Ran " + outputs.length + " independent read-only inspections in parallel.");
     return true;
   }
@@ -1139,6 +1149,7 @@ async function executePendingToolCalls(pool, task) {
     }
 
     let result;
+    let authRecoveryRequired=false;
     try {
       if (call.function.name === "create_pull_request" &&
           !/\b(create|open|submit|make)\s+(?:a\s+)?(?:pull request|PR)\b/i.test(task.userRequest || "")) {
@@ -1146,6 +1157,7 @@ async function executePendingToolCalls(pool, task) {
       }
       result = await executeTool(call.function.name,args,{pool,ownerUserId:task.ownerUserId,task});
     } catch (error) {
+      authRecoveryRequired=error?.code === "GITHUB_REAUTH_REQUIRED";
       result = {error:String(error?.message || error).slice(0,500)};
     }
 
@@ -1156,8 +1168,16 @@ async function executePendingToolCalls(pool, task) {
     });
     await updateTask(pool, task, {
       messages:task.messages,
+      ...(authRecoveryRequired ? {
+        authRecoveryRequired:true,
+        authRecoveryReason:"GitHub rejected the saved access token and no valid refresh was available."
+      } : {}),
       leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
     });
+    if (authRecoveryRequired) {
+      await finishTask(pool,task,"blocked","GitHub requires secure account reauthorization. I’m starting the private GitHub connection flow now. After you authorize it, I’ll verify repository access and resume this saved mission automatically.");
+      return false;
+    }
     return true;
   };
   for (const call of pending) if (!await executeOne(call)) return false;
