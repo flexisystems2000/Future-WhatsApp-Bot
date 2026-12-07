@@ -1170,7 +1170,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
   const userRequest = String(text).replace(/^>\s*/,"").trim();
   const platformOnlyRequest = /\b(?:platform|integration|cloudflare|supabase|dropbox|netlify|vercel|neon|dns|storage|hosting)\b/i.test(userRequest) &&
     !/\b(?:website|web app|mobile app|application|codebase|repository|repo|source code|feature|bug|script|software project)\b/i.test(userRequest);
-  const ownerUtilityRequest = /\b(?:email|e-mail|task list|saved tasks|save (?:a |this |that )?task|remember (?:a |this |that )?task|my tasks|draft(?:ing)? an email)\b/i.test(userRequest);
+  const ownerUtilityRequest = /\b(?:email|e-mail)\b/i.test(userRequest) || /\b(?:save|remember|list|show|update|complete|mark|add)\b.{0,50}\b(?:task|tasks|reminder|reminders)\b/i.test(userRequest) || /\b(?:my tasks|saved tasks|task list|reminders)\b/i.test(userRequest);
   try {
     if (!platformOnlyRequest && !ownerUtilityRequest) await getGitHubAccessToken(pool,ownerUserId);
     let previousMission = null;
