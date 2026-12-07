@@ -301,7 +301,6 @@ let pairingRequestInProgress = false;
 // Bot Memory State
 const state = {
   isAway: true,
-  ownerMuted: false,
   mutedChats: new Set(),
   checkedChats: new Set(),
   activeConversations: new Map() // Stores JID -> Timestamp for auto-sleep
@@ -348,13 +347,13 @@ async function loadRuntimeSettings() {
   const saved = result.rows[0]?.setting_value;
   if (saved && typeof saved === "object") {
     if (typeof saved.isAway === "boolean") state.isAway = saved.isAway;
-    if (typeof saved.ownerMuted === "boolean") state.ownerMuted = saved.ownerMuted;
+    // Older runtime records may contain ownerMuted; ignore it because mute is per-chat.
     if (Array.isArray(saved.mutedChats)) state.mutedChats = new Set(saved.mutedChats);
   }
 }
 
 async function saveRuntimeSettings() {
-  const value = { isAway: state.isAway, ownerMuted:state.ownerMuted, mutedChats: [...state.mutedChats] };
+  const value = { isAway: state.isAway, mutedChats: [...state.mutedChats] };
   await pool.query(
     `INSERT INTO bot_settings (setting_key, setting_value) VALUES ('runtime', $1::jsonb)
      ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()`,
@@ -905,10 +904,10 @@ async function startBot() {
       const bodyType = getMessageType(msg);
       console.log(`[WhatsApp] Processing message: fromMe=${Boolean(isFromMe)} bodyType=${bodyType} textPresent=${Boolean(text)} textLength=${text.length}`);
 
-      // Global owner mute is a hard inbound gate: other senders cannot bypass it
-      // with .menu, .help, .prompt or .unmute. Only the owner can restore replies.
-      if (!isFromMe && state.ownerMuted) {
-        console.log(`[Mute] Ignoring inbound message while owner mute is active: ${jid}`);
+      // Per-chat mute is a hard inbound gate. It blocks all customer commands and
+      // automatic replies in this chat only; other chats remain unaffected.
+      if (!isFromMe && state.mutedChats.has(jid)) {
+        console.log(`[Mute] Ignoring inbound message in muted chat: ${jid}`);
         continue;
       }
 
@@ -994,16 +993,16 @@ async function startBot() {
         // Handle owner dot-commands locally; never send them to the AI parser.
         // Exact .menu/.help gets a fast path independent of Groq.
         const trimmedCommandText = text.trim();
-        if (isSelfChat && !isGroup && /^\.mute$/i.test(trimmedCommandText)) {
-          state.ownerMuted = true;
+        if (!isGroup && /^\.mute$/i.test(trimmedCommandText)) {
+          state.mutedChats.add(jid);
           await saveRuntimeSettings();
-          await sock.sendMessage(jid,{text:"🔇 DEVORA public auto-replies are muted. Your > instructions will still work."},{quoted:msg});
+          await sock.sendMessage(jid,{text:"🔇 Bot muted for this chat only. Other chats are unaffected; your > instructions still work here."},{quoted:msg});
           continue;
         }
-        if (isSelfChat && !isGroup && /^\.unmute$/i.test(trimmedCommandText)) {
-          state.ownerMuted = false;
+        if (!isGroup && /^\.unmute$/i.test(trimmedCommandText)) {
+          state.mutedChats.delete(jid);
           await saveRuntimeSettings();
-          await sock.sendMessage(jid,{text:"🔊 DEVORA public auto-replies are enabled again."},{quoted:msg});
+          await sock.sendMessage(jid,{text:"🔊 Bot unmuted for this chat."},{quoted:msg});
           continue;
         }
         if (trimmedCommandText.startsWith(".")) {
@@ -1124,9 +1123,7 @@ async function startBot() {
         if (handledPublic) continue;
       }
 
-      // Owner mute suppresses ordinary customer replies; the owner > prefix is handled earlier.
-      if (state.ownerMuted) continue;
-      if (state.mutedChats.has(jid)) continue;
+      // Muted chats are filtered at the top of inbound processing.
 
       // Handle Incoming Customer Images with Groq Vision
       const hasImage = messageContent?.imageMessage;
