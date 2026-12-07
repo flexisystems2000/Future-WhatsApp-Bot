@@ -30,3 +30,13 @@ test("fails closed on model-generated actions outside the registry", async () =>
   );
   assert.equal(result.action, "CHAT");
 });
+
+test("classifies Channel Questions as native free-form questions, not polls", async () => {
+  const question = "What topic should we cover next?";
+  const result = await classifyWhatsAppIntent("Ask my Channel: " + question, async () =>
+    JSON.stringify({ action: "channel_question", args: { channelJid: "123@newsletter", question } })
+  );
+  assert.equal(result.action, "channel_question");
+  assert.equal(result.args.question, question);
+  assert.equal(listWhatsAppCapabilities().find(item => item.id === "channel_question")?.native, true);
+});
