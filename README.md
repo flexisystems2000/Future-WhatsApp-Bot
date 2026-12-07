@@ -88,9 +88,10 @@ DEVORA now has a durable agent loop rather than a one-shot GitHub helper:
 
 - **Mission planning:** multi-step tasks can be recorded as ordered plans with per-step progress persisted alongside the task.
 - **Durable execution:** task messages, tool calls, retries, lease ownership and completion notifications are persisted in PostgreSQL. Work resumes automatically after worker restarts.
+- **Project intelligence:** DEVORA can build and persist a project map containing the file structure, detected framework hints, package scripts, dependencies, README overview and current Git status. It can also discover likely API/server route declarations across common Node.js, Python and PHP frameworks.
 - **Workspace tools:** inspect and search repositories, list/read/write workspace files, create branches, and remove individual workspace files.
 - **Development execution:** run allowlisted executables with argument arrays (no shell) inside the user's Vercel Sandbox microVM. Supports package managers, Node.js, Python, PHP, Git, search and common build tools. Individual commands have a bounded timeout.
-- **Verification loop:** run tests, builds, lint/type tooling, inspect failures and correct code before reporting completion.
+- **Verification loop:** run tests, builds, lint/type tooling, inspect failures and correct code before reporting completion. DEVORA is instructed to repair and rerun failed checks when reasonable; unavailable checks are reported rather than marked as passed.
 - **Autonomous delivery:** completed changes are validated against the workspace snapshot, committed, and pushed automatically to a dedicated feature branch. The default branch is left untouched; pull requests are created only when explicitly requested.
 - **Model routing:** DEVORA reuses the existing GitHub Ask reasoning model and Groq API-key rotation. There is no separate DEVORA model or API-key configuration.
 
