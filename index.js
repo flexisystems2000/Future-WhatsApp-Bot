@@ -931,7 +931,9 @@ async function startBot() {
 
       // The > prefix is the owner's general AI interface. Route development work
       // to DEVORA; send conversational and informational requests to the normal AI.
-      if (isFromMe && isSelfChat && !isGroup && text && text.trim().startsWith(">")) {
+      // Any message authored by the connected account may use the owner > interface.
+      // Reply in the same direct chat; do not require Message Yourself/self-chat.
+      if (isFromMe && !isGroup && text && text.trim().startsWith(">")) {
         const ownerPrompt = text.trim().slice(1).trim();
         if (!ownerPrompt) {
           await sock.sendMessage(jid,{text:"I'm ready. Send > followed by any question or instruction. I'll chat normally and route software-development work to DEVORA."},{quoted:msg});
@@ -969,7 +971,7 @@ async function startBot() {
         continue;
       }
 
-      if (text && text.trim().startsWith(">") && !(isFromMe && isSelfChat && !isGroup)) continue;
+      if (text && text.trim().startsWith(">") && !(isFromMe && !isGroup)) continue;
       // Legacy developer commands are intentionally disabled: use > for every developer feature.
       if (text && /^\.(?:github|devora|dev|vercel|integrations)(?:\s|$)/i.test(text.trim())) {
         if (isFromMe && isSelfChat) {
@@ -1068,6 +1070,10 @@ async function startBot() {
       }
 
       if (!text && !msg.message?.imageMessage) continue;
+
+      // Global owner mute must stop customer auto-replies before tag/away-mode
+      // processing. Owner-authored > requests are handled above and remain available.
+      if (!isFromMe && state.ownerMuted) continue;
 
       // 3. TAG-TO-ENGAGE LOGIC WITH ROBUST MATCHING & INACTIVITY AUTO-SLEEP
       const isTagged = isBotMentioned(sock, msg, text);
