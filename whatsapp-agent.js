@@ -513,8 +513,9 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
     case "moderation_v1_on": case "moderation_v1_off": case "moderation_v2_on": case "moderation_v2_off": {
       const mode = action.includes("v2") ? "v2" : "v1";
       const enabled = action.endsWith("_on");
+      if (enabled) await ensureBotGroupAdmin(sock, groupJid);
       await saveSetting(pool, "whatsapp_group_status_moderation:" + groupJid, { mode, enabled, warningsBeforeRemoval: mode === "v2" ? 3 : 0, updatedAt: new Date().toISOString() });
-      return "Saved Group Status moderation " + mode.toUpperCase() + " settings. The live status-event enforcement hook must be enabled before moderation is active.";
+      return enabled ? "Group Status moderation " + mode.toUpperCase() + " is enabled for this group." : "Group Status moderation " + mode.toUpperCase() + " is disabled for this group.";
     }
     case "moderation_status":
       return "Moderation settings: " + safeJson(await getSetting(pool, "whatsapp_group_status_moderation:" + groupJid, { enabled: false })).slice(0, 1000);
