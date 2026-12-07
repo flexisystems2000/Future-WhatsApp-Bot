@@ -201,14 +201,8 @@ All developer-assistant features are now accessed from the WhatsApp account owne
 - `> Connect my GitHub account`
 - `> Connect my Dropbox account`
 - `> Inspect my repositories`
-- `> Save a task: prepare the JAMB practice timetable, due Friday`
-- `> Show my saved tasks`
-- `> Mark task <task-id> completed`
-- `> Write an email to the admissions team`
-- `> Show my saved email drafts`
 
 Legacy developer command prefixes such as `.github`, `.dev`, `.vercel`, and `.integrations` are disabled as direct entry points. The owner `>` handler dispatches platform connection requests to the existing secure GitHub, Vercel, or universal integration flows. Messages from other WhatsApp users, groups, or non-owner chats cannot invoke DEVORA developer tools.
 
 `.mute` pauses ordinary public/customer auto-replies globally. The owner's `>` instructions remain available while muted. `.unmute` restores ordinary replies. The mute state is persisted in PostgreSQL.
-
-DEVORA can save private tasks and email drafts in PostgreSQL under the owner's WhatsApp identity. Tasks support open, in-progress and completed states. Email drafting stores the recipient, subject and body; it does **not** send email. Drafts and tasks are isolated by owner identity.
+ Tasks support open, in-progress and completed states. Email drafting stores the recipient, subject and body; it does **not** send email. Drafts and tasks are isolated by owner identity.
