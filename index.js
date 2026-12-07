@@ -1046,19 +1046,10 @@ async function startBot() {
               ownerUserId: getPromptUserId(msg, jid),
               prompt: ownerPrompt,
               recentMessagesById,
-              downloadMedia: async () => {
-                const imageMessage = messageContent?.imageMessage;
-                if (!imageMessage) return null;
-                const stream = await downloadContentFromMessage(imageMessage, "image");
-                let buffer = Buffer.alloc(0);
-                for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
-                return buffer;
-              },
               callAI: async messages => {
                 const completion = await createAICompletion(messages, { maxTokens: 450, temperature: 0 });
                 return completion.choices?.[0]?.message?.content || "";
-              },
-              recentMessagesById
+              }
             });
             if (confirmationHandled) continue;
           }
@@ -1082,6 +1073,15 @@ async function startBot() {
               sock, pool, msg, jid,
               ownerUserId: getPromptUserId(msg, jid),
               prompt: ownerPrompt,
+              recentMessagesById,
+              downloadMedia: async () => {
+                const imageMessage = messageContent?.imageMessage;
+                if (!imageMessage) return null;
+                const stream = await downloadContentFromMessage(imageMessage, "image");
+                let buffer = Buffer.alloc(0);
+                for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+                return buffer;
+              },
               callAI: async messages => {
                 const completion = await createAICompletion(messages, { maxTokens: 450, temperature: 0 });
                 return completion.choices?.[0]?.message?.content || "";
