@@ -67,10 +67,24 @@ function gitEnvironment(token) {
   };
 }
 
-async function getRepoWorkspace(pool, ownerUserId, repoFullName) {
-  const sandbox = await getDeveloperSandbox(pool, ownerUserId);
+function taskWorkspaceSuffix(task) {
+  const taskKey = String(task?.key || "");
+  if (!taskKey) throw new Error("A durable DEVORA task ID is required for its private workspace.");
+  return createHash("sha256").update(taskKey).digest("hex").slice(0, 20);
+}
+
+function workspaceStateKey(ownerUserId, task) {
+  return workspaceStateKey(ownerUserId, task) + ":" + taskWorkspaceSuffix(task);
+}
+
+function publishReviewKey(ownerUserId, task) {
+  return publishReviewKey(ownerUserId, task) + ":" + taskWorkspaceSuffix(task);
+}
+
+async function getRepoWorkspace(pool, ownerUserId, repoFullName, task) {
+  const sandbox = await getDeveloperSandbox(pool, ownerUserId, task?.key);
   const safeName = repoFullName.toLowerCase().replace(/[^a-z0-9_.-]+/g, "-");
-  const repoPath = "/tmp/future-whatsapp-workspace/github/" + safeName;
+  const repoPath = "/tmp/future-whatsapp-workspace/github/" + safeName + "/" + taskWorkspaceSuffix(task);
   await sandbox.runCommand({ cmd: "mkdir", args: ["-p", "/tmp/future-whatsapp-workspace/github"], cwd: "/" });
   const check = await sandbox.runCommand({ cmd: "git", args: ["-C", repoPath, "rev-parse", "--is-inside-work-tree"], cwd: "/" });
   if (check.exitCode !== 0) {
@@ -194,7 +208,7 @@ async function executeTool(name, args, context) {
     const repo = safeRepo(args.repository);
     const query = String(args.query || "").trim();
     if (!query || query.length > 160) throw new Error("Provide a search term under 160 characters.");
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const result = await sandbox.runCommand({
       cmd:"rg",
       args:["-n", "--hidden", "--glob", "!.git/**", "--glob", "!node_modules/**", "--glob", "!vendor/**", query, "."],
@@ -206,7 +220,7 @@ async function executeTool(name, args, context) {
 
   if (name === "prepare_repository_workspace") {
     const repo = safeRepo(args.repository);
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const status = await sandbox.runCommand({cmd:"git",args:["status","--short"],cwd:repoPath});
     return { repository:repo, workspace_ready:true, current_changes:clip(await status.stdout(),1000) };
   }
@@ -214,7 +228,7 @@ async function executeTool(name, args, context) {
   if (name === "read_workspace_file") {
     const repo = safeRepo(args.repository);
     const filePath = safeRepoPath(args.path);
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const absolutePath = path.posix.join(repoPath, filePath);
     const result = await sandbox.runCommand({cmd:"cat",args:["--",absolutePath],cwd:repoPath,timeoutMs:20000});
     if (result.exitCode !== 0) throw new Error("Could not read that workspace file: " + clip(await result.stderr(),400));
@@ -223,7 +237,7 @@ async function executeTool(name, args, context) {
 
   if (name === "list_workspace_files") {
     const repo = safeRepo(args.repository);
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const result = await sandbox.runCommand({cmd:"find",args:[".","-maxdepth","5","-type","f","!","-path","./.git/*","!","-path","./node_modules/*"],cwd:repoPath,timeoutMs:20000});
     if (result.exitCode !== 0) throw new Error("Could not list workspace files: " + clip(await result.stderr(),400));
     return {repository:repo,files:clip(await result.stdout(),6500)};
@@ -238,14 +252,14 @@ async function executeTool(name, args, context) {
     if (commandArgs.length > 40 || commandArgs.some(value => typeof value !== "string" || value.length > 1000)) throw new Error("Provide at most 40 command arguments, each under 1,000 characters.");
     const cwd = args.cwd ? safeRepoPath(args.cwd) : ".";
     const timeoutMs = Math.min(180000, Math.max(1000, Number(args.timeout_ms) || 60000));
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const result = await sandbox.runCommand({cmd:command,args:commandArgs,cwd:path.posix.join(repoPath,cwd),timeoutMs});
     return {repository:repo,command,args:commandArgs,exitCode:result.exitCode,stdout:clip(await result.stdout(),4500),stderr:clip(await result.stderr(),3000),note:"Executed inside the user isolated development microVM. A non-zero exit code means the command failed."};
   }
 
   if (name === "create_workspace_checkpoint") {
     const repo = safeRepo(args.repository);
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const checkpointId = randomUUID().replaceAll("-","").slice(0,16);
     const headResult = await sandbox.runCommand({cmd:"git",args:["rev-parse","HEAD"],cwd:repoPath});
     if (headResult.exitCode !== 0) throw new Error("Could not identify the workspace base commit.");
@@ -296,7 +310,7 @@ async function executeTool(name, args, context) {
     if (!checkpoint || checkpoint.repository?.toLowerCase() !== repo.toLowerCase()) {
       throw new Error("That checkpoint was not found for this repository and user.");
     }
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     if (checkpoint.repoPath !== repoPath) throw new Error("The checkpoint belongs to a different private workspace.");
     const reset = await sandbox.runCommand({cmd:"git",args:["reset","--hard",checkpoint.headSha],cwd:repoPath,timeoutMs:30000});
     if (reset.exitCode !== 0) throw new Error("Could not restore the checkpoint base commit: " + clip(await reset.stderr(),500));
@@ -314,7 +328,7 @@ async function executeTool(name, args, context) {
 
   if (name === "inspect_project") {
     const repo = safeRepo(args.repository);
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const commands = [
       ["files", "find", ".", "-maxdepth", "4", "-type", "f", "!", "-path", "./.git/*", "!", "-path", "./node_modules/*", "!", "-path", "./vendor/*"],
       ["status", "git", "status", "--short"],
@@ -356,7 +370,7 @@ async function executeTool(name, args, context) {
 
   if (name === "inspect_api_routes") {
     const repo = safeRepo(args.repository);
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const patterns = [
       "app\\.(get|post|put|patch|delete|options|use)\\(",
       "router\\.(get|post|put|patch|delete|options|use)\\(",
@@ -400,13 +414,13 @@ async function executeTool(name, args, context) {
     const filePath = safeRepoPath(args.path);
     const content = String(args.content ?? "");
     if (content.length > 30000) throw new Error("Keep each generated file under 30,000 characters.");
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const absolutePath = path.posix.join(repoPath, filePath);
     await sandbox.writeFiles([{ path:absolutePath, content:Buffer.from(content, "utf8") }]);
     await pool.query(
       "INSERT INTO bot_settings (setting_key, setting_value) VALUES ($1, $2::jsonb) " +
       "ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()",
-      ["github_agent_workspace:" + ownerUserId, JSON.stringify({ repository:repo, repoPath, updatedAt:new Date().toISOString() })]
+      [workspaceStateKey(ownerUserId, task), JSON.stringify({ repository:repo, repoPath, updatedAt:new Date().toISOString() })]
     );
     return { written:true, repository:repo, path:filePath, characters:content.length, note:"Changes are saved in the private workspace; nothing has been pushed to GitHub." };
   }
@@ -417,7 +431,7 @@ async function executeTool(name, args, context) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}$/.test(branch) || branch.includes("..") || branch.endsWith("/") || branch.endsWith(".") || branch.includes("//")) {
       throw new Error("Provide a valid Git branch name.");
     }
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const result = await sandbox.runCommand({cmd:"git",args:["switch","-c",branch],cwd:repoPath,timeoutMs:20000});
     if (result.exitCode !== 0) throw new Error("Could not create the branch: " + clip(await result.stderr(),500));
     return { repository:repo, branch, created:true };
@@ -426,21 +440,21 @@ async function executeTool(name, args, context) {
   if (name === "delete_workspace_file") {
     const repo = safeRepo(args.repository);
     const filePath = safeRepoPath(args.path);
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const absolutePath = path.posix.join(repoPath, filePath);
     const result = await sandbox.runCommand({cmd:"rm",args:["-f","--",absolutePath],cwd:"/"});
     if (result.exitCode !== 0) throw new Error("Could not remove that workspace file.");
     await pool.query(
       "INSERT INTO bot_settings (setting_key, setting_value) VALUES ($1, $2::jsonb) " +
       "ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()",
-      ["github_agent_workspace:" + ownerUserId, JSON.stringify({ repository:repo, repoPath, updatedAt:new Date().toISOString() })]
+      [workspaceStateKey(ownerUserId, task), JSON.stringify({ repository:repo, repoPath, updatedAt:new Date().toISOString() })]
     );
     return { deleted:true, repository:repo, path:filePath, note:"The file was removed from the private workspace only. Publish separately to apply the deletion on GitHub." };
   }
 
   if (name === "run_project_check") {
     const repo = safeRepo(args.repository);
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const check = String(args.check || "");
     const commands = {
       "npm test":["npm",["test","--","--runInBand"]],
@@ -491,12 +505,12 @@ async function executeTool(name, args, context) {
         throw new Error("Self-maintenance safety gate: run and pass npm test, npm build, or a Node.js syntax check before publishing changes to the bot itself.");
       }
     }
-    const stateResult = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1", ["github_agent_workspace:" + ownerUserId]);
+    const stateResult = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1", [workspaceStateKey(ownerUserId, task)]);
     const state = stateResult.rows[0]?.setting_value;
     if (!state?.repository || state.repository.toLowerCase() !== repo.toLowerCase() || !state.repoPath) {
       throw new Error("Prepare this repository in the workspace and make changes before requesting publication.");
     }
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     if (repoPath !== state.repoPath) throw new Error("The active workspace does not match the selected repository.");
     const intentToAdd = await sandbox.runCommand({cmd:"git",args:["add","-N","--all"],cwd:repoPath});
     if (intentToAdd.exitCode !== 0) throw new Error("Could not prepare the change review: " + clip(await intentToAdd.stderr(),500));
@@ -520,7 +534,7 @@ async function executeTool(name, args, context) {
     await pool.query(
       "INSERT INTO bot_settings (setting_key,setting_value) VALUES ($1,$2::jsonb) " +
       "ON CONFLICT (setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=NOW()",
-      ["github_publish_confirmation:" + ownerUserId,JSON.stringify(review)]
+      [publishReviewKey(ownerUserId, task),JSON.stringify(review)]
     );
     // Autonomous publishing: publish completed workspace work to a dedicated
     // branch after validating the exact workspace snapshot. Never push to the
@@ -546,18 +560,18 @@ async function executeTool(name, args, context) {
     if (!reviewId || reviewId !== task?.approvedReviewId) {
       throw new Error("Publication requires the exact review approval from the user in a separate message.");
     }
-    const pendingKey = "github_publish_confirmation:" + ownerUserId;
+    const pendingKey = publishReviewKey(ownerUserId, task);
     const pendingResult = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1", [pendingKey]);
     const pending = pendingResult.rows[0]?.setting_value;
     if (!pending || pending.reviewId !== reviewId || pending.repository?.toLowerCase() !== repo.toLowerCase() || Number(pending.expiresAt) < Date.now()) {
       throw new Error("The publication review is missing, expired, or does not match this repository. Prepare a fresh review.");
     }
-    const stateResult = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1", ["github_agent_workspace:" + ownerUserId]);
+    const stateResult = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1", [workspaceStateKey(ownerUserId, task)]);
     const state = stateResult.rows[0]?.setting_value;
     if (!state?.repoPath || state.repository?.toLowerCase() !== repo.toLowerCase() || state.repoPath !== pending.repoPath) {
       throw new Error("The reviewed workspace is no longer active. Prepare a fresh review.");
     }
-    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo, task);
     const intentToAdd = await sandbox.runCommand({cmd:"git",args:["add","-N","--all"],cwd:repoPath});
     if (intentToAdd.exitCode !== 0) throw new Error("Could not verify the reviewed changes.");
     const status = await sandbox.runCommand({cmd:"git",args:["status","--short"],cwd:repoPath});
@@ -1028,7 +1042,7 @@ async function runTaskChunk(pool, task) {
     console.log("[DEVORA] Task " + task.key + " saved and queued for automatic continuation.");
   } finally {
     try {
-      await stopDeveloperSandbox(pool, task.ownerUserId);
+      await stopDeveloperSandbox(pool, task.ownerUserId, task.key);
     } catch (error) {
       console.warn("[DEVORA] Sandbox snapshot/stop after execution chunk failed:", error?.message || error);
     }
@@ -1062,7 +1076,6 @@ async function processClaimedTask(pool, task) {
 
 let githubAgentWorkerStarted = false;
 const activeGitHubAgentTasks = new Set();
-const activeGitHubAgentUsers = new Set();
 let githubAgentWorkerPolling = false;
 
 export function startGitHubAgentWorker({pool,getSocket}) {
@@ -1079,25 +1092,12 @@ export function startGitHubAgentWorker({pool,getSocket}) {
       while (activeGitHubAgentTasks.size < MAX_CONCURRENT_TASKS) {
         const task = await claimNextTask(pool);
         if (!task) break;
-        if (activeGitHubAgentUsers.has(task.ownerUserId)) {
-          await updateTask(pool,task,{
-            status:"queued",
-            availableAt:new Date(Date.now() + TASK_POLL_MS).toISOString(),
-            leaseToken:null,
-            leaseUntil:null
-          });
-          break;
-        }
         activeGitHubAgentTasks.add(task.key);
-        activeGitHubAgentUsers.add(task.ownerUserId);
         console.log("[DEVORA] Dispatching isolated mission " + task.key + " (" +
           activeGitHubAgentTasks.size + "/" + MAX_CONCURRENT_TASKS + " active).");
         processClaimedTask(pool,task)
           .catch(error => console.error("[DEVORA] Unhandled mission failure:",error?.message || error))
-          .finally(() => {
-            activeGitHubAgentTasks.delete(task.key);
-            activeGitHubAgentUsers.delete(task.ownerUserId);
-          });
+          .finally(() => activeGitHubAgentTasks.delete(task.key));
       }
     } catch (error) {
       console.error("[DEVORA] Queue worker cycle failed:", error?.message || error);
@@ -1107,7 +1107,7 @@ export function startGitHubAgentWorker({pool,getSocket}) {
     }
   };
 
-  console.log("[DEVORA] Durable continuation worker started (max " + MAX_CONCURRENT_TASKS + " isolated missions; one active mission per user).");
+  console.log("[DEVORA] Durable continuation worker started (max " + MAX_CONCURRENT_TASKS + " isolated task workspaces).");
   tick();
 }
 
@@ -1169,7 +1169,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
   let approvedReviewId = null;
   let pendingPublishReview = null;
   if (approvalMatch) {
-    const pendingResult = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1", ["github_publish_confirmation:" + ownerUserId]);
+    const pendingResult = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key=$1", [publishReviewKey(ownerUserId, task)]);
     pendingPublishReview = pendingResult.rows[0]?.setting_value || null;
     if (!pendingPublishReview || String(pendingPublishReview.reviewId || "").toLowerCase() !== approvalMatch[1].toLowerCase() || Number(pendingPublishReview.expiresAt) < Date.now()) {
       await sock.sendMessage(jid,{text:"That publication approval is invalid or expired. Ask me to prepare a fresh publication review."},{quoted:msg});
