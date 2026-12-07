@@ -1,7 +1,7 @@
 import OpenAI from "openai";
 import { randomUUID, createHash } from "node:crypto";
 import path from "node:path";
-import { getGitHubAccessToken } from "./github-integration.js";
+import { getGitHubAccessToken, refreshGitHubAccessToken, handleGitHubCommand } from "./github-integration.js";
 import { getDeveloperSandbox, stopDeveloperSandbox } from "./developer-workspaces.js";
 import { listPlatformConnections, listPlatformActions, executePlatformAction } from "./platform-integrations.js";
 
@@ -29,6 +29,16 @@ function safeRepo(value) {
     throw new Error("Use repository format owner/name.");
   }
   return repo;
+}
+
+function extractExplicitRepository(value) {
+  const match = String(value || "").match(/([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)/i);
+  return match ? safeRepo(match[1]) : null;
+}
+
+function isSelfMaintenanceRepository(repository) {
+  const configured = String(process.env.DEVORA_SELF_REPOSITORY || "flexisystems2000/Future-WhatsApp-Bot").trim().toLowerCase();
+  return String(repository || "").trim().toLowerCase() === configured;
 }
 
 function safeRepoPath(value) {
@@ -553,7 +563,7 @@ async function executeToolInternal(name, args, context) {
       checkAttempts,
       repairBudgetExceeded:repairBudgetExceeded ? check : null
     });
-    if (repo.toLowerCase() === "flexisystems2000/clara-assistant" && result.exitCode === 0) {
+    if (isSelfMaintenanceRepository(repo) && result.exitCode === 0) {
       const passed = Array.isArray(task.selfChecks) ? task.selfChecks : [];
       task.selfChecks = [...passed.filter(item => item.check !== check), {check,passedAt:new Date().toISOString()}];
       await updateTask(pool,task,{selfChecks:task.selfChecks});
@@ -1417,10 +1427,10 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
   }
 
   const userRequest = String(text).replace(/^>\s*/,"").trim();
+  const explicitRepository = extractExplicitRepository(userRequest);
   const platformOnlyRequest = /\b(?:platform|integration|cloudflare|supabase|dropbox|netlify|vercel|neon|dns|storage|hosting)\b/i.test(userRequest) &&
     !/\b(?:website|web app|mobile app|application|codebase|repository|repo|source code|feature|bug|script|software project)\b/i.test(userRequest);
   try {
-    if (!platformOnlyRequest) await getGitHubAccessToken(pool,ownerUserId);
     let previousMission = null;
     if (isLikelyDevoraContinuation(userRequest)) {
       const previous = await pool.query(
@@ -1431,12 +1441,14 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         [TASK_KEY_PREFIX + "%",ownerUserId]
       );
       previousMission = previous.rows[0]?.setting_value || null;
+      if (explicitRepository && previousMission?.repository && String(previousMission.repository).toLowerCase() !== explicitRepository.toLowerCase()) previousMission = null;
     }
     const baseMessages = previousMission?.messages?.length
       ? [
           ...previousMission.messages,
           {role:"system",content:"The user's latest message continues the previous DEVORA mission. Continue with the same repository and project workspace unless the user clearly names a different project. Use prior tool results and decisions as context; inspect current files before assuming their contents are unchanged."},
-          {role:"user",content:userRequest}
+          ...(explicitRepository ? [{role:"system",content:"AUTHORITATIVE REPOSITORY SELECTION: The owner explicitly specified " + explicitRepository + " in the latest request. This repository is authoritative for this mission. Never substitute another repository from old conversation history, task summaries, examples, or assumptions. Pass this exact repository to every repository tool."}] : []),
+      {role:"user",content:userRequest}
         ]
       : null;
     const messages = baseMessages || [
@@ -1458,7 +1470,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "If a check fails, make reasonable fixes and retry. If blocked by missing credentials, unavailable services, ambiguous product requirements, or a potentially destructive action outside the user's project workspace, explain the specific blocker instead of guessing.",
         "Never delete repositories, change permissions, expose secrets, or run arbitrary shell commands. Only delete individual workspace files when the user explicitly requests deletion.",
         "Ask before creating a pull request unless the user explicitly requested one.",
-        "SELF-MAINTENANCE SAFETY: When changing flexisystems2000/Clara itself, inspect the current implementation first, save a checkpoint, keep all changes on a dedicated non-default feature branch, and pass npm test, npm build, or a relevant Node.js syntax check before publication. Never modify the default branch, change Render settings, expose credentials, trigger production deployment, or restart the live bot as part of an autonomous mission. Report the feature branch and checks; deployment remains a separate operator action.",
+        "SELF-MAINTENANCE SAFETY: When changing this WhatsApp bot repository itself, inspect the current implementation first, save a checkpoint, keep all changes on a dedicated non-default feature branch, and pass npm test, npm build, or a relevant Node.js syntax check before publication. Never modify the default branch, change Render settings, expose credentials, trigger production deployment, or restart the live bot as part of an autonomous mission. Report the feature branch and checks; deployment remains a separate operator action.",
         "Continue automatically across execution chunks without asking the user to send a continue command. Do not reveal internal databases, hosting providers, sandbox names, environment variables, credentials, or implementation details in user-facing messages.",
         "Do not ask the user to send a continue command. Continue until the task is complete or a genuine blocker is reached.",
         "Keep tool outputs concise and explain any checks that could not be run."
@@ -1478,6 +1490,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
       ownerUserId,
       jid,
       userRequest,
+      ...(explicitRepository ? {repository:explicitRepository} : {}),
       messages,
       status:"queued",
       retryCount:0,
