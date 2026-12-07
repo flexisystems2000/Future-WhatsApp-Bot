@@ -70,17 +70,17 @@ Do not pass the Vercel access token into sandbox commands or expose it in WhatsA
 
 DEVORA is the coding agent built into Future WhatsApp Bot. It uses the existing durable task worker, GitHub integration, per-user persistent development workspace, and approval-gated publishing flow.
 
-Commands:
+**Natural-language use is the primary interface.** Send a normal WhatsApp message describing what you want built, inspected, fixed, changed, tested or deployed. No command or prefix is required. Follow-up instructions such as "also add login", "make it responsive", or "change the dashboard" continue the most recent completed DEVORA mission for that user (within 24 hours), retaining its conversation and project context.
+
+Optional setup and status commands:
 
 - `.devora help` — show DEVORA capabilities and setup steps.
-- `.devora ask <task>` — ask DEVORA to work on a development task.
 - `.devora status` — view recent missions and their saved progress.
 - `.github connect` — securely connect the user's GitHub account.
 - `.github status` — check the GitHub connection.
 - `.dev help` — manage the private DEVORA development workspace.
 
-DEVORA keeps workspace edits separate from GitHub publishing. It prepares a review first and only commits/pushes after the user approves the exact, short-lived review ID in a separate message. Natural-language requests to build or modify software are also routed to DEVORA.
-
+DEVORA keeps workspace edits separate from GitHub publishing. It prepares a review first and only commits/pushes after the user approves the exact, short-lived review ID in a separate message.
 
 ## DEVORA agent runtime
 
