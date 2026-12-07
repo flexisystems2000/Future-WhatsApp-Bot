@@ -1,4 +1,4 @@
-# Future WhatsApp Bot
+# Clara
 
 Node.js WhatsApp bot hosted on Render with persistent application storage in Neon PostgreSQL.
 
@@ -68,7 +68,7 @@ Do not pass the Vercel access token into sandbox commands or expose it in WhatsA
 
 ## DEVORA AI — autonomous developer agent
 
-DEVORA is the autonomous coding agent built into Future WhatsApp Bot. It uses the existing durable task worker, GitHub integration, and per-user persistent isolated development workspace.
+DEVORA is the autonomous coding agent built into Clara. It uses the existing durable task worker, GitHub integration, and per-user persistent isolated development workspace.
 
 **Natural-language use is the primary interface.** Send a normal WhatsApp message describing what you want built, inspected, fixed, changed, tested or deployed. No command or prefix is required. Follow-up instructions such as "also add login", "make it responsive", or "change the dashboard" continue the most recent completed DEVORA mission for that user (within 24 hours), retaining its conversation and project context.
 
@@ -109,7 +109,7 @@ Recommended commands:
 
 The worker can run up to two isolated missions concurrently by default. Set `DEVORA_MAX_CONCURRENT_TASKS` to tune the limit (1–4). Every mission has its own persistent Vercel Sandbox microVM and repository working tree, so multiple missions from the same WhatsApp user can run at the same time without sharing files, Git state, checkpoints, publication reviews, or sandbox lifecycle operations. Independent read-only inspections inside a mission can also run concurrently.
 
-When DEVORA changes `flexisystems2000/Future-WhatsApp-Bot` itself, publication is gated on a successful `npm test`, `npm build`, or relevant Node.js syntax check. Self-maintenance changes stay on a non-default feature branch. DEVORA does not change Render settings, deploy, or restart the live bot; those remain separate operator actions.
+When DEVORA changes `flexisystems2000/Clara` itself, publication is gated on a successful `npm test`, `npm build`, or relevant Node.js syntax check. Self-maintenance changes stay on a non-default feature branch. DEVORA does not change Render settings, deploy, or restart the live bot; those remain separate operator actions.
 
 
 
