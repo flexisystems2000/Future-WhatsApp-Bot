@@ -923,7 +923,7 @@ async function startBot() {
 
       if (text && text.trim().startsWith(">") && !(isFromMe && isSelfChat && !isGroup)) continue;
       // Legacy developer commands are intentionally disabled: use > for every developer feature.
-      if (text && /^\\.(?:github|devora|dev|vercel|integrations)(?:\\s|$)/i.test(text.trim())) {
+      if (text && /^\.(?:github|devora|dev|vercel|integrations)(?:\s|$)/i.test(text.trim())) {
         if (isFromMe && isSelfChat) {
           await sock.sendMessage(jid,{text:"Developer features now use the > prefix. Example: > inspect my GitHub repositories"},{quoted:msg});
         }
@@ -937,13 +937,13 @@ async function startBot() {
         // Handle owner dot-commands locally; never send them to the AI parser.
         // Exact .menu/.help gets a fast path independent of Groq.
         const trimmedCommandText = text.trim();
-        if (isSelfChat && !isGroup && /^\\.mute$/i.test(trimmedCommandText)) {
+        if (isSelfChat && !isGroup && /^\.mute$/i.test(trimmedCommandText)) {
           state.ownerMuted = true;
           await saveRuntimeSettings();
           await sock.sendMessage(jid,{text:"🔇 DEVORA public auto-replies are muted. Your > instructions will still work."},{quoted:msg});
           continue;
         }
-        if (isSelfChat && !isGroup && /^\\.unmute$/i.test(trimmedCommandText)) {
+        if (isSelfChat && !isGroup && /^\.unmute$/i.test(trimmedCommandText)) {
           state.ownerMuted = false;
           await saveRuntimeSettings();
           await sock.sendMessage(jid,{text:"🔊 DEVORA public auto-replies are enabled again."},{quoted:msg});
