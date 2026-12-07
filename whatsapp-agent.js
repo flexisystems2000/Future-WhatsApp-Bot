@@ -33,7 +33,6 @@ const ACTIONS = [
   ["group_join_reject","Reject group join requests","group",true,"medium"],
   ["group_ephemeral","Set a group's disappearing-message timer","group",true,"medium"],
   ["group_mention_all","Mention all members in a group message","group",true,"medium"],
-  ["group_announcement","Send an announcement to a group","group",true,"low"],
   ["channel_create","Create a WhatsApp Channel","channel",true,"medium"],
   ["channel_rename","Rename a WhatsApp Channel","channel",true,"medium"],
   ["channel_description","Update a Channel description","channel",true,"medium"],
@@ -213,7 +212,7 @@ export async function classifyWhatsAppIntent(prompt, callAI) {
   return { action: parsed.action, args };
 }
 
-async function runAction({ sock, pool, msg, jid, ownerUserId, action, args }) {
+async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, callAI }) {
   const quotedKey = args.__quotedKey || getQuotedKey(msg, jid, sock);
   const text = cleanString(args.text || args.message || args.caption, 4000);
   const emoji = cleanString(args.emoji || args.reaction, 16);
@@ -329,10 +328,6 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args }) {
       if (!text) throw new Error("Please provide the announcement text.");
       await sock.sendMessage(groupJid, { text, mentionAll: true });
       return "Sent the group message with native @all mentions.";
-    case "group_announcement":
-      if (!text) throw new Error("Please provide the announcement text.");
-      await sock.sendMessage(groupJid, { text });
-      return "Sent the group announcement.";
 
     case "channel_create": {
       const name = cleanString(args.name || args.subject, 100);
@@ -415,10 +410,12 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args }) {
       return "Forwarded the quoted message.";
     case "message_edit":
       if (!quotedKey || !text) throw new Error("Reply to your own message and provide the replacement text.");
+      if (!quotedKey.fromMe) throw new Error("Alexa can only edit a message sent by this WhatsApp account.");
       await sock.sendMessage(quotedKey.remoteJid, { text, edit: quotedKey });
       return "Edited the message.";
     case "message_delete":
       if (!quotedKey && !args.messageId) throw new Error("Reply to the message to delete, or provide its messageId and chat JID.");
+      if (quotedKey?.remoteJid?.endsWith("@g.us") && !quotedKey.fromMe) await ensureBotGroupAdmin(sock, quotedKey.remoteJid);
       await sock.sendMessage(quotedKey?.remoteJid || normalizeJid(args.chatJid) || jid, { delete: quotedKey || { remoteJid: normalizeJid(args.chatJid) || jid, id: String(args.messageId), fromMe: Boolean(args.fromMe) } });
       return "Sent the WhatsApp delete operation.";
     case "message_react":
@@ -532,7 +529,7 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   if (pending && Date.now() - pending.createdAt < 5 * 60 * 1000 && /^(?:confirm|yes,? confirm|go ahead|proceed)$/i.test(normalizedPrompt)) {
     pendingConfirmations.delete(key);
     try {
-      const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: pending.action, args: pending.args });
+      const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: pending.action, args: pending.args, callAI });
       await sock.sendMessage(jid, { text: "✅ " + result }, { quoted: msg });
     } catch (error) {
       await sock.sendMessage(jid, { text: "❌ " + (error?.message || "The WhatsApp operation failed.") }, { quoted: msg });
@@ -555,13 +552,17 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   if (!action) return false;
   parsed.args.__quotedKey = getQuotedKey(msg, jid, sock);
   parsed.args.__quotedMessage = parsed.args.__quotedKey ? (recentMessagesById?.get(parsed.args.__quotedKey.id) || null) : null;
+  if (parsed.action === "group_status_delete" && parsed.args.__quotedKey) {
+    parsed.args.groupJid ||= parsed.args.__quotedKey.remoteJid;
+    parsed.args.messageId ||= parsed.args.__quotedKey.id;
+  }
   if (HIGH_RISK.has(action.id)) {
     pendingConfirmations.set(key, { action: action.id, args: parsed.args, createdAt: Date.now() });
     await sock.sendMessage(jid, { text: "⚠️ Please confirm this WhatsApp action:\n" + action.description + "\n\nReply with > confirm to proceed, or > cancel to stop. This confirmation expires in 5 minutes." }, { quoted: msg });
     return true;
   }
   try {
-    const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: action.id, args: parsed.args });
+    const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: action.id, args: parsed.args, callAI });
     await sock.sendMessage(jid, { text: "✅ " + result }, { quoted: msg });
   } catch (error) {
     console.error("[WhatsApp Agent] Action failed:", action.id, error?.message || error);
