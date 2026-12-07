@@ -2,10 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { listWhatsAppCapabilities, classifyWhatsAppIntent } from "../whatsapp-agent.js";
 
-test("registers exactly 90 distinct WhatsApp agent capabilities", () => {
+test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
   const capabilities = listWhatsAppCapabilities();
   const ids = capabilities.map(item => item.id);
-  assert.equal(capabilities.length, 90);
+  assert.equal(capabilities.length, 91);
   assert.equal(new Set(ids).size, 90);
 });
 
@@ -39,4 +39,29 @@ test("classifies Channel Questions as native free-form questions, not polls", as
   assert.equal(result.action, "channel_question");
   assert.equal(result.args.question, question);
   assert.equal(listWhatsAppCapabilities().find(item => item.id === "channel_question")?.native, true);
+});
+
+test("registers Channel Poll, free-form Question and Quiz as distinct native actions", () => {
+  const capabilities = new Map(listWhatsAppCapabilities().map(item => [item.id, item]));
+  for (const id of ["channel_poll", "channel_question", "channel_quiz"]) {
+    assert.equal(capabilities.get(id)?.native, true);
+  }
+});
+
+test("keeps the Channel Poll executor separate from the free-form Question and Quiz executors", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
+  assert.match(source, /case "channel_poll":[\\s\\S]*?poll:/);
+  assert.match(source, /sock\\.sendMessage\\(channelJid, \\{ question: \\{ text: question \\} \\}\\)/);
+  assert.match(source, /correctAnswer: correct, pollType: 1/);
+});
+
+test("wires native Group Events, Group Status moderation and smart reactions", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
+  const index = await readFile(new URL("../index.js", import.meta.url), "utf8");
+  assert.match(source, /sock\\.sendMessage\\(groupJid, \\{ event \\}\\)/);
+  assert.match(source, /sock\\.sendGroupStatus\\(groupJids, content\\)/);
+  assert.match(index, /handleIncomingGroupStatusModeration/);
+  assert.match(index, /handleIncomingSmartReaction/);
 });
