@@ -47,13 +47,20 @@ function loadProviders() {
     if (seen.has(id)) throw new Error("Duplicate platform integration provider: " + id);
     seen.add(id);
     const authType = item.authType === "bearer" ? "bearer" : "oauth2";
-    const apiBase = safeHttpsUrl(item.apiBaseUrl, id + " API base URL");
-    if (apiBase.search || apiBase.hash) throw new Error(id + " API base URL cannot contain query parameters or fragments.");
+    const apiBase = item.apiBaseUrl ? safeHttpsUrl(item.apiBaseUrl, id + " API base URL") : null;
+    if (apiBase && (apiBase.search || apiBase.hash)) throw new Error(id + " API base URL cannot contain query parameters or fragments.");
+    const allowedHosts = Array.isArray(item.allowedHosts) ? item.allowedHosts.map(value => String(value).toLowerCase()) : [];
+    if (!apiBase && (!allowedHosts.length || authType !== "bearer")) throw new Error(id + " requires apiBaseUrl, or bearer auth with allowedHosts.");
+    const apiKeyHeader = String(item.apiKeyHeader || "");
+    const authHeader = String(item.authHeader || "Authorization");
     const provider = {
       id,
       name: String(item.name || id).slice(0, 60),
       authType,
-      apiBaseUrl: apiBase.toString().replace(/\/$/, ""),
+      apiBaseUrl: apiBase ? apiBase.toString().replace(/\/$/, "") : "",
+      allowedHosts,
+      apiKeyHeader,
+      authHeader,
       actions: Array.isArray(item.actions) ? item.actions : [],
       scopes: Array.isArray(item.scopes) ? item.scopes.map(String) : [],
       authorizeUrl: item.authorizeUrl ? safeHttpsUrl(item.authorizeUrl, id + " authorization URL").toString() : "",
@@ -199,8 +206,20 @@ export async function handleIntegrationsCommand({ pool, sock, msg, text, jid, ow
       const token = parts.join(" ");
       if (!provider || provider.authType !== "bearer") throw new Error("That provider is not configured for API-token authentication.");
       if (!token || token.length < 8 || token.length > 8000) throw new Error("Provide a valid API token.");
+      let apiBaseUrl = provider.apiBaseUrl;
+      let apiToken = token;
+      if (/^https:\/\//i.test(parts[0] || "")) {
+        apiBaseUrl = parts.shift();
+        apiToken = parts.join(" ");
+      }
+      if (!apiBaseUrl) throw new Error("Provide the API base URL followed by the token for this provider.");
+      const parsedBase = safeHttpsUrl(apiBaseUrl,provider.name + " API base URL");
+      const hostAllowed = provider.allowedHosts.some(host => host.startsWith("*.") ? parsedBase.hostname.endsWith(host.slice(1)) && parsedBase.hostname !== host.slice(2) : parsedBase.hostname === host);
+      if (!hostAllowed) throw new Error("That API host is not on the administrator's allowlist for this provider.");
+      if (parsedBase.port && parsedBase.port !== "443") throw new Error("Only standard HTTPS API endpoints are allowed.");
+      if (!apiToken || apiToken.length < 8 || apiToken.length > 8000) throw new Error("Provide a valid API token.");
       await setSetting(pool, connectionKey(ownerUserId,id), {
-        encryptedCredentials:encrypt({accessToken:token}),
+        encryptedCredentials:encrypt({accessToken:apiToken,apiBaseUrl:parsedBase.toString().replace(/\/$/,"")}),
         providerId:id, connectedAt:new Date().toISOString()
       });
       await reply(sock, jid, msg, "✅ " + provider.name + " API token saved securely. The token is encrypted at rest.");
@@ -248,6 +267,7 @@ export async function handlePlatformCallback({ pool, req, res, sock }) {
     if (!response.ok || !data.access_token) throw new Error("The provider did not grant an access token.");
     const credentials = {
       accessToken:data.access_token,
+      apiBaseUrl:provider.apiBaseUrl,
       refreshToken:data.refresh_token || null,
       tokenType:data.token_type || "Bearer",
       expiresAt:data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : null
@@ -295,12 +315,17 @@ export async function executePlatformAction(pool, ownerUserId, args) {
     return encodeURIComponent(String(args.pathParams[key]));
   });
   if (/[{}]/.test(endpoint)) throw new Error("The action path contains an unresolved parameter.");
-  const url = new URL(provider.apiBaseUrl + endpoint);
-  if (url.origin !== new URL(provider.apiBaseUrl).origin) throw new Error("The platform API destination is not allowed.");
+  const apiBaseUrl = credentials.apiBaseUrl || provider.apiBaseUrl;
+  if (!apiBaseUrl) throw new Error("This platform connection has no API base URL.");
+  const url = new URL(apiBaseUrl + endpoint);
+  const baseUrl = new URL(apiBaseUrl);
+  if (url.origin !== baseUrl.origin) throw new Error("The platform API destination is not allowed.");
   const query = selectKeys(args.query || {},action.queryKeys,"Query");
   for (const [key,value] of Object.entries(query)) url.searchParams.set(key,String(value));
   const body = selectKeys(args.body || {},action.bodyKeys,"Body");
-  const headers = {Authorization:(credentials.tokenType || "Bearer") + " " + credentials.accessToken,Accept:"application/json"};
+  const headers = {Accept:"application/json"};
+  headers[provider.authHeader || "Authorization"] = (provider.authHeader === "Authorization" ? (credentials.tokenType || "Bearer") + " " : "") + credentials.accessToken;
+  if (provider.apiKeyHeader) headers[provider.apiKeyHeader] = credentials.accessToken;
   const response = await fetch(url,{
     method:action.method,headers,
     ...(action.method === "GET" || action.method === "DELETE" ? {} : {body:JSON.stringify(body),headers:{...headers,"Content-Type":"application/json"}}),
