@@ -482,12 +482,21 @@ async function executeToolInternal(name, args, context) {
     if (!selected) throw new Error("Allowed checks: npm test, npm build, npm lint, node syntax check, python tests.");
     if (check === "node syntax check" && !args.path) throw new Error("Provide the JavaScript file path to check.");
     const result = await sandbox.runCommand({cmd:selected[0],args:selected[1],cwd:repoPath,timeoutMs:120000});
+    const checkAttempts = {...(task.checkAttempts || {})};
+    const attempt = result.exitCode === 0 ? 0 : Number(checkAttempts[check] || 0) + 1;
+    if (result.exitCode === 0) delete checkAttempts[check];
+    else checkAttempts[check] = attempt;
+    const repairBudgetExceeded = result.exitCode !== 0 && attempt >= 4;
+    await updateTask(pool,task,{
+      checkAttempts,
+      repairBudgetExceeded:repairBudgetExceeded ? check : null
+    });
     if (repo.toLowerCase() === "flexisystems2000/clara-assistant" && result.exitCode === 0) {
       const passed = Array.isArray(task.selfChecks) ? task.selfChecks : [];
       task.selfChecks = [...passed.filter(item => item.check !== check), {check,passedAt:new Date().toISOString()}];
       await updateTask(pool,task,{selfChecks:task.selfChecks});
     }
-    return { check, exitCode:result.exitCode, stdout:clip(await result.stdout()), stderr:clip(await result.stderr()) };
+    return { check, attempt:result.exitCode === 0 ? "passed" : attempt, repairAttemptsRemaining:result.exitCode === 0 ? 3 : Math.max(0,3-(attempt-1)), repairBudgetExceeded, exitCode:result.exitCode, stdout:clip(await result.stdout()), stderr:clip(await result.stderr()) };
   }
 
   if (name === "create_pull_request") {
@@ -1078,6 +1087,10 @@ async function runTaskChunk(pool, task) {
     while (rounds < MAX_TOOL_ROUNDS_PER_CHUNK && Date.now() - startedAt < MAX_CHUNK_DURATION_MS) {
       if (await honorMissionControl(pool,task)) return;
       if (!await executePendingToolCalls(pool, task)) return;
+      if (task.repairBudgetExceeded) {
+        await finishTask(pool,task,"blocked","I stopped after the initial check and three targeted repair attempts still failed (" + task.repairBudgetExceeded + "). Your workspace and checkpoint are preserved; review the recorded audit and check output before continuing.");
+        return;
+      }
       await compactTaskHistory(pool, task);
 
       const completion = await runModel(task.messages);
