@@ -927,7 +927,7 @@ async function startBot() {
           continue;
         }
 
-        const connectMatch = ownerPrompt.match(/^(?:please\\s+)?(?:connect|link)\\s+(?:to\\s+)?(?:my\\s+)?([a-z0-9][a-z0-9_-]*)(?:\\s+(?:account|workspace|project))?$/i);
+        const connectMatch = ownerPrompt.match(/^(?:please\s+)?(?:connect|link)\s+(?:to\s+)?(?:my\s+)?([a-z0-9][a-z0-9_-]*)(?:\s+(?:account|workspace|project))?$/i);
         if (connectMatch) {
           const provider = connectMatch[1].toLowerCase();
           const connectionText = provider === "github" ? ".github connect" : provider === "vercel" ? ".vercel connect" : ".integrations connect " + provider;
