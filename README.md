@@ -8,12 +8,8 @@ Set these environment variables in the Render service:
 
 - `DATABASE_URL` — pooled or standard Neon PostgreSQL connection string for the `neondb` database, using the restricted `future_bot_app` role.
 - `AUTH_ENCRYPTION_KEY` — base64-encoded 32-byte key used to encrypt WhatsApp credentials and Signal keys before they are stored in PostgreSQL.
-- `OPENROUTER_API_KEY` (optional dedicated DEVORA model provider)
-- `DEVORA_MODEL` (optional model ID, e.g. a model supported by your configured OpenAI-compatible provider)
-- `DEVORA_API_KEY` (optional; otherwise DEVORA can use `OPENROUTER_API_KEY`)
-- `DEVORA_API_BASE_URL` (optional; defaults to OpenRouter when `DEVORA_MODEL` is set)
-- `GROQ_API_KEY` or `GROQ_API_KEYS` (fallback agent model provider)
-- `GROQ_REASONING_MODEL` (optional; defaults to `openai/gpt-oss-120b`)
+- `GROQ_API_KEY` or `GROQ_API_KEYS` (shared with the existing GitHub Ask reasoning model)
+- `GROQ_REASONING_MODEL` (shared model selection; defaults to `openai/gpt-oss-120b`)
 - `PUTER_AUTH_TOKEN`
 
 Do not commit secrets to this repository. Keep the encryption key stable: changing it without re-encrypting the saved auth rows makes the existing WhatsApp session unreadable.
@@ -96,7 +92,7 @@ DEVORA now has a durable agent loop rather than a one-shot GitHub helper:
 - **Development execution:** run allowlisted executables with argument arrays (no shell) inside the user's Vercel Sandbox microVM. Supports package managers, Node.js, Python, PHP, Git, search and common build tools. Individual commands have a bounded timeout.
 - **Verification loop:** run tests, builds, lint/type tooling, inspect failures and correct code before reporting completion.
 - **Publication safety:** changes remain in the private workspace until a short-lived review is created and the user sends the exact approval token in a separate message. The server verifies the review digest before pushing.
-- **Model routing:** set `DEVORA_MODEL`, `DEVORA_API_KEY` (or `OPENROUTER_API_KEY`), and optionally `DEVORA_API_BASE_URL` to use a dedicated coding/reasoning model. If that provider fails, DEVORA falls back to the configured Groq model.
+- **Model routing:** DEVORA reuses the existing GitHub Ask reasoning model and Groq API-key rotation. There is no separate DEVORA model or API-key configuration.
 
 Recommended commands:
 
