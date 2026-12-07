@@ -10,7 +10,7 @@ import { handleVercelCommand, handleVercelCallback } from "./vercel-integration.
 import { handleIntegrationsCommand, handlePlatformCallback, handlePendingPlatformToken } from "./platform-integrations.js";
 import { handleGitHubAgentRequest, startGitHubAgentWorker } from "./github-agent.js";
 import { buildContextMessages, mergeConversationSummary } from "./context-manager.js";
-import { handleWhatsAppAgentRequest } from "./whatsapp-agent.js";
+import { handleWhatsAppAgentRequest, handleIncomingGroupStatusModeration, handleIncomingSmartReaction } from "./whatsapp-agent.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 const app = express();
@@ -971,6 +971,28 @@ async function startBot() {
       const bodyType = getMessageType(msg);
       console.log(`[WhatsApp] Processing message: fromMe=${Boolean(isFromMe)} bodyType=${bodyType} textPresent=${Boolean(text)} textLength=${text.length}`);
 
+      // Group Status moderation is evaluated on the decoded native status message,
+      // never on ordinary group chat text or a simulated status announcement.
+      if (isGroup && (messageContent.groupStatusMessage || messageContent.groupStatusMessageV2)) {
+        try {
+          await handleIncomingGroupStatusModeration({ sock, pool, msg, messageContent });
+        } catch (error) {
+          console.error("[WhatsApp Moderation] Group Status enforcement failed:", error?.message || error);
+        }
+        continue;
+      }
+
+      // Optional smart reactions run independently of customer auto-reply/Away Mode.
+      if (!isFromMe && text) {
+        handleIncomingSmartReaction({
+          sock, pool, msg, jid, text,
+          callAI: async messages => {
+            const completion = await createAICompletion(messages, { maxTokens: 80, temperature: 0 });
+            return completion.choices?.[0]?.message?.content || "";
+          }
+        }).catch(error => console.warn("[WhatsApp Smart Reactions] Handler failed:", error?.message || error));
+      }
+
       // Per-chat mute is a hard inbound gate. It blocks all customer commands and
       // automatic replies in this chat only; other chats remain unaffected.
       if (!isFromMe && state.mutedChats.has(jid)) {
@@ -1012,6 +1034,22 @@ async function startBot() {
         }
 
         try {
+          // Pending WhatsApp action confirmations are consumed before general intent routing.
+          if (/^(?:confirm|yes,? confirm|go ahead|proceed|cancel|no|stop)$/i.test(ownerPrompt.trim())) {
+            const confirmationHandled = await handleWhatsAppAgentRequest({
+              sock, pool, msg, jid,
+              ownerUserId: getPromptUserId(msg, jid),
+              prompt: ownerPrompt,
+              recentMessagesById,
+              callAI: async messages => {
+                const completion = await createAICompletion(messages, { maxTokens: 450, temperature: 0 });
+                return completion.choices?.[0]?.message?.content || "";
+              },
+              recentMessagesById
+            });
+            if (confirmationHandled) continue;
+          }
+
           // AI classifies intent before any memory write or project routing.
           const classification = await classifyOwnerPrompt(ownerPrompt);
           const memoryRoutes = { MEMORY_SAVE: "REMEMBER_FACT", MEMORY_SHOW: "SHOW_KNOWLEDGE", MEMORY_FORGET: "FORGET_FACT" };
