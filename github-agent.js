@@ -194,7 +194,7 @@ async function executeToolInternal(name, args, context) {
     };
   }
 
-  // Native GitHub operations deliberately do not acquire a Vercel Sandbox.
+  // Native GitHub operations deliberately do not acquire a Vercel Sandbox; this path is syntax-checked in CI.
   // They let static-site and repository-content tasks proceed even when the
   // optional execution workspace is unavailable.
   if (name === "github_write_files") {
