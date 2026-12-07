@@ -274,6 +274,7 @@ let pairingRequestInProgress = false;
 // Bot Memory State
 const state = {
   isAway: true,
+  ownerMuted: false,
   mutedChats: new Set(),
   checkedChats: new Set(),
   activeConversations: new Map() // Stores JID -> Timestamp for auto-sleep
@@ -320,12 +321,13 @@ async function loadRuntimeSettings() {
   const saved = result.rows[0]?.setting_value;
   if (saved && typeof saved === "object") {
     if (typeof saved.isAway === "boolean") state.isAway = saved.isAway;
+    if (typeof saved.ownerMuted === "boolean") state.ownerMuted = saved.ownerMuted;
     if (Array.isArray(saved.mutedChats)) state.mutedChats = new Set(saved.mutedChats);
   }
 }
 
 async function saveRuntimeSettings() {
-  const value = { isAway: state.isAway, mutedChats: [...state.mutedChats] };
+  const value = { isAway: state.isAway, ownerMuted:state.ownerMuted, mutedChats: [...state.mutedChats] };
   await pool.query(
     `INSERT INTO bot_settings (setting_key, setting_value) VALUES ('runtime', $1::jsonb)
      ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()`,
@@ -889,102 +891,40 @@ async function startBot() {
       }
 
 
-      // Natural-language account connection shortcuts; no integration command prefix is required.
-      const naturalConnect = text && text.trim().match(/^(?:please\s+)?(?:connect|link)\s+(?:to\s+)?(?:my\s+)?([a-z0-9][a-z0-9_-]*)(?:\s+(?:account|workspace|project))?$/i);
-      if (naturalConnect) {
-        const provider = naturalConnect[1].toLowerCase();
-        const connectionText = provider === "github" ? ".github connect" : provider === "vercel" ? ".vercel connect" : ".integrations connect " + provider;
+      // All DEVORA/developer capabilities are owner-only and require the > prefix.
+      if (isFromMe && isSelfChat && !isGroup && text && text.trim().startsWith(">")) {
+        const ownerPrompt = text.trim().slice(1).trim();
+        if (!ownerPrompt) {
+          await sock.sendMessage(jid,{text:"DEVORA is ready. Send > followed by an instruction, for example: > Build a website, > Connect GitHub, > Save a task, or > Write an email."},{quoted:msg});
+          continue;
+        }
+        const connectMatch = ownerPrompt.match(/^(?:please\\s+)?(?:connect|link)\\s+(?:to\\s+)?(?:my\\s+)?([a-z0-9][a-z0-9_-]*)(?:\\s+(?:account|workspace|project))?$/i);
+        if (connectMatch) {
+          const provider = connectMatch[1].toLowerCase();
+          const connectionText = provider === "github" ? ".github connect" : provider === "vercel" ? ".vercel connect" : ".integrations connect " + provider;
+          try {
+            if (provider === "github") await handleGitHubCommand({pool,sock,msg,text:connectionText,jid,ownerUserId:getPromptUserId(msg,jid)});
+            else if (provider === "vercel") await handleVercelCommand({pool,sock,msg,text:connectionText,jid,ownerUserId:getPromptUserId(msg,jid)});
+            else await handleIntegrationsCommand({pool,sock,msg,text:connectionText,jid,ownerUserId:getPromptUserId(msg,jid)});
+          } catch (error) {
+            console.error("[DEVORA] Owner platform connection failed:",error?.message || error);
+            await sock.sendMessage(jid,{text:"❌ I couldn't start that platform connection. Please try again."},{quoted:msg}).catch(() => {});
+          }
+          continue;
+        }
         try {
-          if (provider === "github") await handleGitHubCommand({pool,sock,msg,text:connectionText,jid,ownerUserId:getPromptUserId(msg,jid)});
-          else if (provider === "vercel") await handleVercelCommand({pool,sock,msg,text:connectionText,jid,ownerUserId:getPromptUserId(msg,jid)});
-          else await handleIntegrationsCommand({pool,sock,msg,text:connectionText,jid,ownerUserId:getPromptUserId(msg,jid)});
+          await handleGitHubAgentRequest({pool,sock,msg,text:"> " + ownerPrompt,jid,ownerUserId:getPromptUserId(msg,jid)});
         } catch (error) {
-          console.error("[Integrations] Natural connection request failed:",error?.message || error);
-          await sock.sendMessage(jid,{text:"❌ I couldn't start that platform connection. Please try again."},{quoted:msg}).catch(() => {});
+          console.error("[DEVORA] Owner request failed:",error?.message || error);
+          await sock.sendMessage(jid,{text:"❌ DEVORA couldn't process that request. Please try again."},{quoted:msg}).catch(() => {});
         }
         continue;
       }
 
-      // DEVORA AI natural-language development requests and explicit .devora/.github agent requests.
-      const devoraOwnerUserId = getPromptUserId(msg, jid);
-      if (text && await shouldRouteToDevora({pool, ownerUserId:devoraOwnerUserId, text:text.trim()})) {
-        try {
-          await handleGitHubAgentRequest({
-            pool,
-            sock,
-            msg,
-            text,
-            jid,
-            ownerUserId:devoraOwnerUserId
-          });
-        } catch (error) {
-          console.error("[DEVORA] Dispatch failed:", error?.message || error);
-          await sock.sendMessage(jid, { text: "❌ DEVORA AI encountered an error. Please try again." }, { quoted: msg }).catch(() => {});
-        }
-        continue;
-      }
-
-      // Universal platform connections are private per-user commands.
-      if (text && /^\.integrations(?:\s|$)/i.test(text.trim())) {
-        try {
-          await handleIntegrationsCommand({pool,sock,msg,text,jid,ownerUserId:getPromptUserId(msg,jid)});
-        } catch (error) {
-          console.error("[Integrations] Dispatch failed:",error?.message || error);
-          await sock.sendMessage(jid,{text:"❌ Integration command failed. Please try again."},{quoted:msg}).catch(() => {});
-        }
-        continue;
-      }
-
-      // Remaining GitHub connection commands are handled locally.
-      if (text && /^\.github(?:\s|$)/i.test(text.trim())) {
-        try {
-          await handleGitHubCommand({
-            pool,
-            sock,
-            msg,
-            text,
-            jid,
-            ownerUserId: getPromptUserId(msg, jid)
-          });
-        } catch (error) {
-          console.error("[GitHub] Dispatch failed:", error?.message || error);
-          await sock.sendMessage(jid, { text: "❌ GitHub command failed. Please try again." }, { quoted: msg }).catch(() => {});
-        }
-        continue;
-      }
-
-      // Vercel account commands are private per-user commands and must bypass chat filters.
-      if (text && /^\.vercel(?:\s|$)/i.test(text.trim())) {
-        try {
-          await handleVercelCommand({
-            pool,
-            sock,
-            msg,
-            text,
-            jid,
-            ownerUserId: getPromptUserId(msg, jid)
-          });
-        } catch (error) {
-          console.error("[Vercel] Dispatch failed:", error?.message || error);
-          await sock.sendMessage(jid, { text: "❌ Vercel command failed. Please try again." }, { quoted: msg }).catch(() => {});
-        }
-        continue;
-      }
-
-      // Developer workspaces are private per-user commands and must bypass chat filters.
-      if (text && /^\.dev(?:\s|$)/i.test(text.trim())) {
-        try {
-          await handleDeveloperCommand({
-            pool,
-            sock,
-            msg,
-            text,
-            jid,
-            ownerUserId: getPromptUserId(msg, jid)
-          });
-        } catch (error) {
-          console.error("[Developer Workspace] Dispatch failed:", error);
-          await sock.sendMessage(jid, { text: "❌ Developer workspace command failed. Please try again." }, { quoted: msg }).catch(() => {});
+      // Legacy developer commands are intentionally disabled: use > for every developer feature.
+      if (text && /^\\.(?:github|devora|dev|vercel|integrations)(?:\\s|$)/i.test(text.trim())) {
+        if (isFromMe && isSelfChat) {
+          await sock.sendMessage(jid,{text:"Developer features now use the > prefix. Example: > inspect my GitHub repositories"},{quoted:msg});
         }
         continue;
       }
