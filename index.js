@@ -1265,6 +1265,7 @@ async function handlePublicCommands(sock, msg, text, jid, isFromMe) {
 ▫️ \`.unmute\` - Unmute bot in this chat
 ▫️ \`.prompt [instructions]\` - Personalise your AI
 ▫️ .devora help — DEVORA autonomous developer agent
+▫️ .devora status — Recent DEVORA missions
 ▫️ .dev help — Private DEVORA workspace
 ▫️ \`.menu\` - Display available commands`;
 
