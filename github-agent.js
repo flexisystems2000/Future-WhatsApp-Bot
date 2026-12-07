@@ -501,7 +501,7 @@ export function shouldHandleGitHubIntent(text) {
       !/\b(?:fix|debug|edit|update|implement|build it for me|change the code)\b/i.test(value)) return false;
 
   const action = /\b(?:build|create|develop|make|design|code|program|debug|fix|repair|refactor|update|modify|edit|add|remove|implement|integrate|deploy|host|test|review|inspect|analy[sz]e|check|optimi[sz]e|secure|migrate|convert|upgrade|set\s+up|configure|connect|push|commit|publish|download|clone)\b/i;
-  const target = /\b(?:website|web\s*app|site|application|mobile\s*app|android\s*app|ios\s*app|software|program|script|API|backend|frontend|dashboard|database|server|bot|plugin|feature|function|component|page|UI|interface|project|codebase|repository|repo|GitHub|file|code|bug|error|test|deployment|hosting|pull\s*request|workflow|\.(?:js|jsx|ts|tsx|py|php|html|css|json|sql))\b/i;
+  const target = /\b(?:website|web\s*app|site|application|mobile\s*app|android\s*app|ios\s*app|software|program|script|API|backend|frontend|dashboard|database|server|bot|plugin|feature|function|component|page|UI|interface|project|codebase|repository|repo|GitHub|file|code|bug|error|test|deployment|hosting|pull\s*request|workflow|login|authentication|auth|payment|checkout|search|notification|form|\.(?:js|jsx|ts|tsx|py|php|html|css|json|sql))\b/i;
   const directRequest = /\b(?:can you|could you|would you|please|i need you to|i want you to|help me|i need|i want|let's|lets)\b/i;
   const actionThenTarget = action.test(value) && target.test(value);
   const naturalRequest = (directRequest.test(value) && target.test(value) &&
@@ -513,7 +513,7 @@ export function shouldHandleGitHubIntent(text) {
 }
 
 function isLikelyDevoraContinuation(text) {
-  return /^(?:also\s+(?:add|include|make|change|update|fix|remove|use|switch|replace)|now\s+(?:add|include|make|change|update|fix|remove|use|switch|replace)|next\b|make it\b|change it\b|update it\b|fix it\b|add\b|include\b|ensure\b|switch to\b|replace (?:it|that|this)\b|keep (?:it|the|that)\b|continue\b|do that\b|what about\b)/i.test(String(text || "").trim());
+  return /^(?:(?:please|can you|could you)\s+(?:also\s+)?(?:add|include|make|change|update|fix|remove|use|switch|replace)|also\s+(?:add|include|make|change|update|fix|remove|use|switch|replace)|now\s+(?:add|include|make|change|update|fix|remove|use|switch|replace)|next\b|make it\b|change it\b|update it\b|fix it\b|add\b|include\b|ensure\b|switch to\b|replace (?:it|that|this)\b|keep (?:it|the|that)\b|continue\b|do that\b|what about\b)/i.test(String(text || "").trim());
 }
 
 export async function shouldRouteToDevora({pool, ownerUserId, text}) {
