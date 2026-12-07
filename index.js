@@ -323,7 +323,13 @@ function getPromptUserId(msg, jid) {
   if (jid && jid.endsWith("@g.us")) return msg?.key?.participant || msg?.participant || null;
   // Outgoing owner messages in any private chat belong to the connected account,
   // not to the recipient JID shown as remoteJid.
-  if (msg?.key?.fromMe) return sock?.user?.id || sock?.user?.lid || jid || null;
+  if (msg?.key?.fromMe) {
+    const normalize = value => String(value || "").trim().toLowerCase().replace(/:\\d+(?=@)/, "");
+    const currentJid = normalize(jid);
+    const ownJids = [sock?.user?.id,sock?.user?.lid].map(normalize).filter(Boolean);
+    if (ownJids.includes(currentJid)) return jid;
+    return sock?.user?.id || sock?.user?.lid || jid || null;
+  }
   return jid || null;
 }
 async function getPersonalPrompt(userId) {
