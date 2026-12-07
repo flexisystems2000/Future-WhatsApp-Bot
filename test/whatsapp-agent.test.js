@@ -51,8 +51,8 @@ test("registers Channel Poll, free-form Question and Quiz as distinct native act
 test("keeps the Channel Poll executor separate from the free-form Question and Quiz executors", async () => {
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
-  assert.match(source, /case "channel_poll":[\\s\\S]*?poll:/);
-  assert.match(source, /sock\\.sendMessage\\(channelJid, \\{ question: \\{ text: question \\} \\}\\)/);
+  assert.match(source, /case "channel_poll":[\s\S]*?poll:/);
+  assert.match(source, /sock\.sendMessage\(channelJid, \{ question: \{ text: question \} \}\)/);
   assert.match(source, /correctAnswer: correct, pollType: 1/);
 });
 
@@ -60,8 +60,8 @@ test("wires native Group Events, Group Status moderation and smart reactions", a
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
   const index = await readFile(new URL("../index.js", import.meta.url), "utf8");
-  assert.match(source, /sock\\.sendMessage\\(groupJid, \\{ event \\}\\)/);
-  assert.match(source, /sock\\.sendGroupStatus\\(groupJids, content\\)/);
+  assert.match(source, /sock\.sendMessage\(groupJid, \{ event \}\)/);
+  assert.match(source, /sock\.sendGroupStatus\(groupJids, content\)/);
   assert.match(index, /handleIncomingGroupStatusModeration/);
   assert.match(index, /handleIncomingSmartReaction/);
 });
