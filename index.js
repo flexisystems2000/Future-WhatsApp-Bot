@@ -7,7 +7,7 @@ import { Pool } from "pg";
 import { initializeDeveloperWorkspaces, handleDeveloperCommand } from "./developer-workspaces.js";
 import { handleGitHubCommand, handleGitHubCallback } from "./github-integration.js";
 import { handleVercelCommand, handleVercelCallback } from "./vercel-integration.js";
-import { handleGitHubAgentRequest, shouldHandleGitHubIntent, startGitHubAgentWorker } from "./github-agent.js";
+import { handleGitHubAgentRequest, shouldRouteToDevora, startGitHubAgentWorker } from "./github-agent.js";
 import { buildContextMessages, mergeConversationSummary } from "./context-manager.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
@@ -889,7 +889,8 @@ async function startBot() {
 
 
       // DEVORA AI natural-language development requests and explicit .devora/.github agent requests.
-      if (text && shouldHandleGitHubIntent(text.trim())) {
+      const devoraOwnerUserId = getPromptUserId(msg, jid);
+      if (text && await shouldRouteToDevora({pool, ownerUserId:devoraOwnerUserId, text:text.trim()})) {
         try {
           await handleGitHubAgentRequest({
             pool,
@@ -897,8 +898,8 @@ async function startBot() {
             msg,
             text,
             jid,
-            ownerUserId: getPromptUserId(msg, jid),
-            });
+            ownerUserId:devoraOwnerUserId
+          });
         } catch (error) {
           console.error("[DEVORA] Dispatch failed:", error?.message || error);
           await sock.sendMessage(jid, { text: "❌ DEVORA AI encountered an error. Please try again." }, { quoted: msg }).catch(() => {});
