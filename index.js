@@ -280,6 +280,7 @@ async function classifyOwnerPrompt(prompt) {
     const completion = await createAICompletion(messages, { maxTokens: 12, temperature: 0 });
     const route = String(completion.choices?.[0]?.message?.content || "").trim().toUpperCase().match(/MEMORY_SAVE|MEMORY_SHOW|MEMORY_FORGET|MISSION_STATUS|MISSION_PAUSE|MISSION_RESUME|MISSION_CANCEL|MISSION_AUDIT|DEVELOPER|CHAT/)?.[0] || "CHAT";
     if (route.startsWith("MISSION_")) return {route:"developer",missionIntent:route.slice(8).toLowerCase()};
+    if (route.startsWith("MEMORY_") && explicitDevelopmentAction) return {route:"developer",missionIntent:null};
     if (route.startsWith("MEMORY_")) return {route,missionIntent:null};
     if (route === "DEVELOPER" || explicitDevelopmentAction) return {route:"developer",missionIntent:null};
     return {route:"chat",missionIntent:null};
@@ -753,7 +754,7 @@ async function extractAndLearnFact(messageText) {
       "Long messages and words like save, remember, record, keep, or resume are not by themselves reasons to save. If uncertain, do not save.",
       "Return strict JSON only: {\\"save\\":true,\\"fact\\":\\"concise reusable fact\\"} or {\\"save\\":false,\\"fact\\":\\"\\"}.",
       "Message to evaluate: " + JSON.stringify(messageText)
-    ].join("\\n");
+    ].join("\n");
 
     const extractionResult = await callGroqGemini(extractionPrompt, "Decide whether this should become long-term knowledge. Return JSON only.");
     let extractionDecision = { save: false, fact: "" };
