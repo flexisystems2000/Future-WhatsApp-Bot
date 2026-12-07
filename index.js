@@ -234,6 +234,10 @@ function hasExplicitDevelopmentAction(prompt) {
   const value = String(prompt || "").trim().toLowerCase();
   if (!value) return false;
 
+  // WhatsApp operational requests belong to Alexa's WhatsApp agent, not DEVORA,
+  // even when the group/channel happens to be for a software project.
+  if (/\\b(?:whatsapp\\s+(?:group|channel|status|message|poll|quiz)|group\\s+(?:for|with|named|called|poll|event|status|member|participant|invite)|channel\\s+(?:for|with|named|called|quiz|poll|update|question)|contact\\s+card|sticker|message\\s+reaction)\\b/i.test(value)) return false;
+
   // A request for an explanation or sample is not an instruction to change a project.
   if (/^(?:how|why|what)\s+(?:do|does|did|can|could|would|should|is|are)\s+i\b/.test(value)) return false;
   if (/^(?:explain|teach|describe|define|show me|give me)\b/.test(value)) return false;
@@ -982,7 +986,15 @@ async function startBot() {
         continue;
       }
 
-      // Optional smart reactions run independently of customer auto-reply/Away Mode.
+      // Per-chat mute is a hard inbound gate. It blocks all customer commands and
+      // automatic replies in this chat only; other chats remain unaffected.
+      if (!isFromMe && state.mutedChats.has(jid)) {
+        console.log(`[Mute] Ignoring inbound message in muted chat: ${jid}`);
+        continue;
+      }
+
+      // Optional smart reactions run independently of customer auto-reply/Away Mode,
+      // but respect the per-chat mute gate above.
       if (!isFromMe && text) {
         handleIncomingSmartReaction({
           sock, pool, msg, jid, text,
@@ -991,13 +1003,6 @@ async function startBot() {
             return completion.choices?.[0]?.message?.content || "";
           }
         }).catch(error => console.warn("[WhatsApp Smart Reactions] Handler failed:", error?.message || error));
-      }
-
-      // Per-chat mute is a hard inbound gate. It blocks all customer commands and
-      // automatic replies in this chat only; other chats remain unaffected.
-      if (!isFromMe && state.mutedChats.has(jid)) {
-        console.log(`[Mute] Ignoring inbound message in muted chat: ${jid}`);
-        continue;
       }
 
       // Dot commands are private owner controls. Ignore command-like messages from everyone else.
