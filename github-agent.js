@@ -791,8 +791,6 @@ async function finishTask(pool, task, status, finalAnswer, extra = {}) {
 
 async function executePendingToolCalls(pool, task) {
   const pending = findPendingToolCalls(task.messages || []);
-  const readOnlyTools = new Set(["list_repositories","download_repository","download_repository_file","inspect_repository","read_repository_file","search_repository","read_workspace_file","list_workspace_files","inspect_project","inspect_api_routes"]);
-  const canRunTogether = pending.length > 1 && pending.every(call => readOnlyTools.has(call.function.name));
   const executeOne = async call => {
     let args;
     try { args = JSON.parse(call.function.arguments || "{}"); }
@@ -852,11 +850,7 @@ async function executePendingToolCalls(pool, task) {
     });
     return true;
   };
-  if (canRunTogether) {
-    await Promise.all(pending.map(executeOne));
-  } else {
-    for (const call of pending) if (!await executeOne(call)) return false;
-  }
+  for (const call of pending) if (!await executeOne(call)) return false;
   return true;
 }
 
@@ -1074,7 +1068,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "For substantial multi-step coding work, create a durable mission plan with create_mission_plan, mark the current step with update_mission_step, and record completed or blocked steps as you proceed. Keep the plan updated as the task evolves.",
         "Use workspace tools to list and read the cloned project, search relevant code, write files, and run project-specific commands. Use run_workspace_command for dependency installation, builds, tests, type checks, and language tooling. It runs only allowlisted executables with argument arrays inside the isolated microVM; never attempt shell execution.",
         "For coding work, prepare the private workspace, run inspect_project, inspect relevant source/config files, understand conventions, make coherent edits, install dependencies only when needed and run the project actual checks. Fix errors and rerun checks until they pass or a genuine blocker is reached.",
-        "Keep mission progress durable. Use the project map to avoid repeatedly rediscovering files. Independent read-only inspections may be requested together; never parallelize conflicting writes, branch changes, commits or destructive operations. Do not claim a step passed unless tool output confirms success.",
+        "Keep mission progress durable. Use the project map to avoid repeatedly rediscovering files. Do not claim a step passed unless tool output confirms success.",
         "Execute normal development work autonomously: create and edit project files, install required dependencies using supported package managers, run builds/tests/lint/type checks, diagnose failures, repair code, and rerun checks without asking for routine approval.",
         "When the requested coding work is complete, call prepare_publish to validate, commit, and push the changes automatically to a dedicated feature branch. Do not wait for an APPROVE token and never push directly to the repository default branch.",
         "If a check fails, make reasonable fixes and retry. If blocked by missing credentials, unavailable services, ambiguous product requirements, or a potentially destructive action outside the user's project workspace, explain the specific blocker instead of guessing.",
