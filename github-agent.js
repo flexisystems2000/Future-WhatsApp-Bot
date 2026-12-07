@@ -1286,7 +1286,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         lines.push("  " + String(item.userRequest || "Development task").slice(0,150));
         if (item.missionPlan?.steps?.length) for (const step of item.missionPlan.steps.slice(0,6)) lines.push("  [" + step.status + "] " + step.title.slice(0,100));
       }
-      await sock.sendMessage(jid,{text:lines.join("\\n").slice(0,3500) || "There are no recorded DEVORA missions yet."},{quoted:msg});
+      await sock.sendMessage(jid,{text:lines.join("\n").slice(0,3500) || "There are no recorded DEVORA missions yet."},{quoted:msg});
       return true;
     }
     if (!selected) {
@@ -1304,7 +1304,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         if(entry.repository) lines.push("  "+entry.repository+(entry.path?" / "+entry.path:""));
         if(entry.error) lines.push("  "+String(entry.error).slice(0,180));
       }
-      await sock.sendMessage(jid,{text:lines.join("\\n").slice(0,3500)||"No recorded operations were found."},{quoted:msg});
+      await sock.sendMessage(jid,{text:lines.join("\n").slice(0,3500)||"No recorded operations were found."},{quoted:msg});
       return true;
     }
     if (missionIntent === "pause") {
