@@ -210,9 +210,9 @@ function isBotMentioned(sock, msg, text = "") {
     return botNumbers.includes(mentionedNumber);
   });
 
-  const mentionsFuture = /@clara/i.test(text);
+  const mentionsClara = /@clara/i.test(text);
 
-  return mentionMatchesBot || mentionsFuture;
+  return mentionMatchesBot || mentionsClara;
 }
 
 // xKiro handles normal conversations; Groq handles advanced reasoning and vision.
