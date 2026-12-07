@@ -189,7 +189,7 @@ function getConnectedBotNumbers(sock) {
     .filter(Boolean);
 }
 
-// Detect mentions using WhatsApp metadata and @future keyword.
+// Detect mentions using WhatsApp metadata and @clara keyword.
 function isBotMentioned(sock, msg, text = "") {
   const message = msg.message || {};
 
