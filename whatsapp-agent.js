@@ -679,7 +679,18 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
     return true;
   }
 
-  const parsed = await classifyWhatsAppIntent(String(prompt || "") + (getQuotedText(msg) ? "\\nQuoted message: " + getQuotedText(msg) : ""), callAI);
+  const quotedKeyForContext = getQuotedKey(msg, jid, sock);
+  const quotedContent = msg?.message?.extendedTextMessage?.contextInfo?.quotedMessage || {};
+  const quotedTypes = Object.keys(quotedContent).filter(key => key !== "messageContextInfo");
+  const hasImageAttachment = Boolean(msg?.message?.imageMessage || msg?.message?.ephemeralMessage?.message?.imageMessage);
+  const contextParts = [
+    String(prompt || ""),
+    getQuotedText(msg) ? "Quoted message text: " + getQuotedText(msg) : "",
+    quotedKeyForContext ? "Quoted message key: " + JSON.stringify({ remoteJid: quotedKeyForContext.remoteJid, id: quotedKeyForContext.id, participant: quotedKeyForContext.participant }) : "",
+    quotedTypes.length ? "Quoted message content types: " + quotedTypes.join(", ") : "",
+    hasImageAttachment ? "The current WhatsApp message includes an image attachment." : ""
+  ].filter(Boolean);
+  const parsed = await classifyWhatsAppIntent(contextParts.join("\n"), callAI);
   if (parsed.action === "CHAT") return false;
   if (parsed.action === "CLARIFY") {
     await sock.sendMessage(jid, { text: parsed.question || "Please clarify the WhatsApp action and its target." }, { quoted: msg });
