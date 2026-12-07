@@ -209,6 +209,61 @@ async function executeTool(name, args, context) {
     return { repository:repo, workspace_ready:true, current_changes:clip(await status.stdout(),1000) };
   }
 
+  if (name === "read_workspace_file") {
+    const repo = safeRepo(args.repository);
+    const filePath = safeRepoPath(args.path);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const absolutePath = path.posix.join(repoPath, filePath);
+    const result = await sandbox.runCommand({cmd:"cat",args:["--",absolutePath],cwd:repoPath,timeoutMs:20000});
+    if (result.exitCode !== 0) throw new Error("Could not read that workspace file: " + clip(await result.stderr(),400));
+    return {repository:repo,path:filePath,content:clip(await result.stdout(),7000)};
+  }
+
+  if (name === "list_workspace_files") {
+    const repo = safeRepo(args.repository);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const result = await sandbox.runCommand({cmd:"find",args:[".","-maxdepth","5","-type","f","!","-path","./.git/*","!","-path","./node_modules/*"],cwd:repoPath,timeoutMs:20000});
+    if (result.exitCode !== 0) throw new Error("Could not list workspace files: " + clip(await result.stderr(),400));
+    return {repository:repo,files:clip(await result.stdout(),6500)};
+  }
+
+  if (name === "run_workspace_command") {
+    const repo = safeRepo(args.repository);
+    const command = String(args.command || "").trim();
+    const allowed = new Set(["npm","pnpm","yarn","node","python","python3","php","composer","git","rg","find","ls","cat","head","tail","wc","mkdir","cp","mv","rm","tsc","eslint","prettier"]);
+    if (!allowed.has(command)) throw new Error("That executable is not allowed. Use a supported project tool such as npm, node, python, php, git, rg, or find.");
+    const commandArgs = Array.isArray(args.args) ? args.args : [];
+    if (commandArgs.length > 40 || commandArgs.some(value => typeof value !== "string" || value.length > 1000)) throw new Error("Provide at most 40 command arguments, each under 1,000 characters.");
+    const cwd = args.cwd ? safeRepoPath(args.cwd) : ".";
+    const timeoutMs = Math.min(180000, Math.max(1000, Number(args.timeout_ms) || 60000));
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const result = await sandbox.runCommand({cmd:command,args:commandArgs,cwd:path.posix.join(repoPath,cwd),timeoutMs});
+    return {repository:repo,command,args:commandArgs,exitCode:result.exitCode,stdout:clip(await result.stdout(),4500),stderr:clip(await result.stderr(),3000),note:"Executed inside the user isolated development microVM. A non-zero exit code means the command failed."};
+  }
+
+  if (name === "create_mission_plan") {
+    const steps = Array.isArray(args.steps) ? args.steps : [];
+    if (!steps.length || steps.length > 12) throw new Error("A mission plan must contain between 1 and 12 steps.");
+    const normalized = steps.map((step,index) => ({id:index + 1,title:String(step?.title || "").trim().slice(0,180),status:"pending",result:""}));
+    if (normalized.some(step => !step.title)) throw new Error("Every mission step needs a short title.");
+    task.missionPlan = {title:String(args.title || task.userRequest || "Development mission").slice(0,180),steps:normalized,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+    await updateTask(pool,task,{missionPlan:task.missionPlan});
+    return {created:true,mission:task.missionPlan};
+  }
+
+  if (name === "update_mission_step") {
+    const stepId = Number(args.step_id);
+    const status = String(args.status || "");
+    if (!["in_progress","completed","blocked"].includes(status)) throw new Error("Mission step status must be in_progress, completed, or blocked.");
+    if (!task.missionPlan?.steps?.length) throw new Error("Create a mission plan before updating a step.");
+    const step = task.missionPlan.steps.find(item => item.id === stepId);
+    if (!step) throw new Error("That mission step does not exist.");
+    step.status = status;
+    step.result = String(args.result || "").slice(0,500);
+    task.missionPlan.updatedAt = new Date().toISOString();
+    await updateTask(pool,task,{missionPlan:task.missionPlan});
+    return {updated:true,mission:task.missionPlan};
+  }
   if (name === "write_workspace_file") {
     const repo = safeRepo(args.repository);
     const filePath = safeRepoPath(args.path);
@@ -392,6 +447,11 @@ const toolDefinitions = [
   {type:"function",function:{name:"read_repository_file",description:"Read one text file from a repository, returning a bounded excerpt.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"},ref:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
   {type:"function",function:{name:"search_repository",description:"Search source text in the connected user's private workspace copy.",parameters:{type:"object",properties:{repository:{type:"string"},query:{type:"string"}},required:["repository","query"],additionalProperties:false}}},
   {type:"function",function:{name:"prepare_repository_workspace",description:"Clone or resume a repository in the user's private workspace.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
+  {type:"function",function:{name:"read_workspace_file",description:"Read a text file from the private repository workspace.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
+  {type:"function",function:{name:"list_workspace_files",description:"List files in the private repository workspace, excluding dependency and Git internals.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
+  {type:"function",function:{name:"run_workspace_command",description:"Run a supported development executable with separate argument strings inside the isolated workspace. Shells and arbitrary executables are not allowed. Use for dependency installation, builds, tests and language tooling.",parameters:{type:"object",properties:{repository:{type:"string"},command:{type:"string",enum:["npm","pnpm","yarn","node","python","python3","php","composer","git","rg","find","ls","cat","head","tail","wc","mkdir","cp","mv","rm","tsc","eslint","prettier"]},args:{type:"array",items:{type:"string"}},cwd:{type:"string"},timeout_ms:{type:"integer"}},required:["repository","command","args"],additionalProperties:false}}},
+  {type:"function",function:{name:"create_mission_plan",description:"Create a durable ordered development mission plan before substantial multi-step work. Use 1-12 concise steps.",parameters:{type:"object",properties:{title:{type:"string"},steps:{type:"array",items:{type:"object",properties:{title:{type:"string"}},required:["title"],additionalProperties:false}}},required:["steps"],additionalProperties:false}}},
+  {type:"function",function:{name:"update_mission_step",description:"Persist progress for a step in the current mission plan.",parameters:{type:"object",properties:{step_id:{type:"integer"},status:{type:"string",enum:["in_progress","completed","blocked"]},result:{type:"string"}},required:["step_id","status"],additionalProperties:false}}},
   {type:"function",function:{name:"write_workspace_file",description:"Create or replace a file in the user's private workspace only. Never pushes to GitHub.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"},content:{type:"string"}},required:["repository","path","content"],additionalProperties:false}}},
   {type:"function",function:{name:"create_workspace_branch",description:"Create and switch to a new Git branch in the private repository workspace.",parameters:{type:"object",properties:{repository:{type:"string"},branch:{type:"string"}},required:["repository","branch"],additionalProperties:false}}},
   {type:"function",function:{name:"delete_workspace_file",description:"Remove a file from the private workspace only. Never deletes a file directly from GitHub; publishing is a separate confirmed action.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
@@ -862,7 +922,10 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "The connected user's GitHub account is private. Never reveal credentials or another user's data.",
         "Inspect only the files needed for the request. Prefer search_repository and read_repository_file over loading whole repositories.",
         "You can create repositories (private by default; public only when explicitly requested), inspect repositories, read files, search code, create or replace files in the private workspace, delete workspace files when explicitly requested, create branches, run allowlisted checks, and provide GitHub ZIP/file download links.",
-        "For coding work, prepare the private workspace, inspect relevant files, make focused edits with write_workspace_file only when the user explicitly asks to change code, then run the closest available project check.",
+        "For substantial multi-step coding work, create a durable mission plan with create_mission_plan, mark the current step with update_mission_step, and record completed or blocked steps as you proceed. Keep the plan updated as the task evolves.",
+        "Use workspace tools to list and read the cloned project, search relevant code, write files, and run project-specific commands. Use run_workspace_command for dependency installation, builds, tests, type checks, and language tooling. It runs only allowlisted executables with argument arrays inside the isolated microVM; never attempt shell execution.",
+        "For coding work, prepare the private workspace, inspect project structure and package/config files, understand existing conventions, make coherent edits, then install dependencies only when needed and run relevant checks. Fix errors and rerun checks when reasonable.",
+        "Keep mission progress durable. Do not claim a step passed unless its tool output confirms success. If a tool is unavailable or a check cannot run, explain that clearly.",
         "Workspace edits are not published. Use prepare_publish to review changes. It creates a short-lived review and returns an exact APPROVE token. Never commit or push during preparation.",
         "Only call commit_and_push after the user sends the exact APPROVE token in a separate message. The server verifies the token, expiry, repository, and unchanged content digest before publishing.",
         "If the user asks to publish changes, call prepare_publish and show the review. If the current message is an approval token, use the pending review context and call commit_and_push with that exact review_id.",
