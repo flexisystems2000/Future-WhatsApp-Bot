@@ -181,7 +181,7 @@ Example provider registry (replace example OAuth credentials and endpoints with 
 ]
 ```
 
-For a bearer provider with a fixed `apiBaseUrl`, connect in a private WhatsApp chat with `.integrations token <provider> <token>`. For providers with per-account API hosts, configure `allowedHosts` and connect with `.integrations token <provider> <https-api-base-url> <token>`. Prefer OAuth where the platform supports it. Never send API tokens in a group chat.
+You can start OAuth linking in ordinary language, for example: `Connect my Dropbox account` or `Connect my Cloudflare account`. For OAuth providers, register the callback URL `/integrations/callback` on the bot's public base URL and define the environment variables named by `clientIdEnv` and `clientSecretEnv`. Optional `tokenAuthMethod` values are `client_secret_post` (default) and `client_secret_basic`; `tokenRequestFormat` can be `form` (default) or `json`.\n\nFor a bearer provider with a fixed `apiBaseUrl`, connect in a private WhatsApp chat with `.integrations token <provider> <token>`. For providers with per-account API hosts, configure `allowedHosts` and connect with `.integrations token <provider> <https-api-base-url> <token>`. Prefer OAuth where the platform supports it. Never send API tokens in a group chat.
 
 Commands:
 
