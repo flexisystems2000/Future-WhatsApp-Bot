@@ -862,6 +862,45 @@ async function finishTask(pool, task, status, finalAnswer, extra = {}) {
 
 async function executePendingToolCalls(pool, task) {
   const pending = findPendingToolCalls(task.messages || []);
+  const parallelReadOnlyTools = new Set([
+    "inspect_repository","read_repository_file","search_repository",
+    "read_workspace_file","list_workspace_files","inspect_api_routes"
+  ]);
+  const parallelSignatures = pending.map(call => {
+    let args = {};
+    try { args = JSON.parse(call.function.arguments || "{}"); } catch {}
+    return call.function.name + ":" + stableJson(args);
+  });
+  const canParallelize = pending.length > 1 &&
+    pending.every(call => parallelReadOnlyTools.has(call.function.name)) &&
+    new Set(parallelSignatures).size === parallelSignatures.length;
+
+  if (canParallelize) {
+    const outputs = await Promise.all(pending.map(async call => {
+      let args = {};
+      try { args = JSON.parse(call.function.arguments || "{}"); }
+      catch { return {call,result:{error:"The model supplied invalid tool arguments."}}; }
+      try {
+        const result = await executeTool(call.function.name,args,{pool,ownerUserId:task.ownerUserId,task});
+        return {call,result};
+      } catch (error) {
+        return {call,result:{error:String(error?.message || error).slice(0,500)}};
+      }
+    }));
+    for (const {call,result} of outputs) {
+      task.messages.push({
+        role:"tool",
+        tool_call_id:call.id,
+        content:clip(JSON.stringify(result),MAX_TOOL_OUTPUT)
+      });
+    }
+    await updateTask(pool,task,{
+      messages:task.messages,
+      leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
+    });
+    console.log("[DEVORA] Ran " + outputs.length + " independent read-only inspections in parallel.");
+    return true;
+  }
   const executeOne = async call => {
     let args;
     try { args = JSON.parse(call.function.arguments || "{}"); }
