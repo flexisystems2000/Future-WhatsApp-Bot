@@ -68,7 +68,7 @@ Do not pass the Vercel access token into sandbox commands or expose it in WhatsA
 
 ## DEVORA AI — autonomous developer agent
 
-DEVORA is the coding agent built into Future WhatsApp Bot. It uses the existing durable task worker, GitHub integration, per-user persistent development workspace, and approval-gated publishing flow.
+DEVORA is the autonomous coding agent built into Future WhatsApp Bot. It uses the existing durable task worker, GitHub integration, and per-user persistent isolated development workspace.
 
 **Natural-language use is the primary interface.** Send a normal WhatsApp message describing what you want built, inspected, fixed, changed, tested or deployed. No command or prefix is required. Follow-up instructions such as "also add login", "make it responsive", or "change the dashboard" continue the most recent completed DEVORA mission for that user (within 24 hours), retaining its conversation and project context.
 
@@ -80,7 +80,7 @@ Optional setup and status commands:
 - `.github status` — check the GitHub connection.
 - `.dev help` — manage the private DEVORA development workspace.
 
-DEVORA keeps workspace edits separate from GitHub publishing. It prepares a review first and only commits/pushes after the user approves the exact, short-lived review ID in a separate message.
+DEVORA executes routine development work without waiting for approval: it edits files, installs required dependencies, runs checks, fixes failures, and automatically commits/pushes completed changes to a dedicated feature branch. It does not push directly to the repository's default branch.
 
 ## DEVORA agent runtime
 
@@ -91,7 +91,7 @@ DEVORA now has a durable agent loop rather than a one-shot GitHub helper:
 - **Workspace tools:** inspect and search repositories, list/read/write workspace files, create branches, and remove individual workspace files.
 - **Development execution:** run allowlisted executables with argument arrays (no shell) inside the user's Vercel Sandbox microVM. Supports package managers, Node.js, Python, PHP, Git, search and common build tools. Individual commands have a bounded timeout.
 - **Verification loop:** run tests, builds, lint/type tooling, inspect failures and correct code before reporting completion.
-- **Publication safety:** changes remain in the private workspace until a short-lived review is created and the user sends the exact approval token in a separate message. The server verifies the review digest before pushing.
+- **Autonomous delivery:** completed changes are validated against the workspace snapshot, committed, and pushed automatically to a dedicated feature branch. The default branch is left untouched; pull requests are created only when explicitly requested.
 - **Model routing:** DEVORA reuses the existing GitHub Ask reasoning model and Groq API-key rotation. There is no separate DEVORA model or API-key configuration.
 
 Recommended commands:
