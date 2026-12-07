@@ -1206,10 +1206,10 @@ export function startGitHubAgentWorker({pool,getSocket}) {
   tick();
 }
 
-export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUserId}) {
+export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUserId,missionIntent=null}) {
   if (!msg?.key?.fromMe || jid.endsWith("@g.us")) return false;
   const approvalMatch = null;
-  if (!shouldHandleGitHubIntent(text)) return false;
+  if (!missionIntent && !shouldHandleGitHubIntent(text)) return false;
 
   if (jid.endsWith("@g.us")) {
     await sock.sendMessage(jid,{text:"🔒 GitHub development requests are private. Please DM me to work with your GitHub account."},{quoted:msg});
@@ -1261,86 +1261,71 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
   }
 
 
-  // Durable mission controls: status, pause, resume, cancel and audit.
-  const missionRequest = String(text || "").replace(/^>\s*/,"").trim();
-  const missionCommand = missionRequest.match(/^mission\s+(status|list|pause|resume|cancel|audit)(?:\s+([a-f0-9-]{6,36}))?$/i);
-  if (missionCommand) {
-    const action = missionCommand[1].toLowerCase();
-    const requestedId = missionCommand[2] || null;
+  // Natural-language mission intents are passed from the owner's intent classifier.
+  if (missionIntent && ["status","pause","resume","cancel","audit"].includes(missionIntent)) {
     const found = await pool.query(
       "SELECT setting_key,setting_value FROM bot_settings WHERE setting_key LIKE $1 AND setting_value->>'ownerUserId'=$2 ORDER BY updated_at DESC LIMIT 20",
       [TASK_KEY_PREFIX + "%",ownerUserId]
     );
     const tasks = found.rows.map(row => ({key:row.setting_key,...row.setting_value}));
-    const selected = requestedId
-      ? tasks.find(item => String(item.key).endsWith(requestedId) || String(item.key).split(":").at(-1).startsWith(requestedId))
-      : tasks.find(item => ["queued","running","paused"].includes(String(item.status)));
-    if (action === "status" || action === "list") {
-      const lines = ["🛠️ DEVORA MISSIONS"];
+    const active = tasks.filter(item => ["queued","running","paused"].includes(String(item.status)));
+    const selected = active[0] || tasks[0] || null;
+    if (missionIntent === "status") {
+      const lines = ["🛠️ DEVORA WORK STATUS"];
       for (const item of tasks.slice(0,8)) {
         lines.push("", "• " + String(item.key).split(":").at(-1).slice(0,8) + " — " + String(item.status || "unknown").toUpperCase());
         lines.push("  " + String(item.userRequest || "Development task").slice(0,150));
-        if (item.missionPlan?.steps?.length) {
-          for (const step of item.missionPlan.steps.slice(0,6)) lines.push("  [" + step.status + "] " + step.title.slice(0,100));
-        }
+        if (item.missionPlan?.steps?.length) for (const step of item.missionPlan.steps.slice(0,6)) lines.push("  [" + step.status + "] " + step.title.slice(0,100));
       }
-      await sock.sendMessage(jid,{text:lines.join("\n").slice(0,3500)},{quoted:msg});
+      await sock.sendMessage(jid,{text:lines.join("\\n").slice(0,3500) || "There are no recorded DEVORA missions yet."},{quoted:msg});
       return true;
     }
     if (!selected) {
-      await sock.sendMessage(jid,{text:"I couldn't find a matching active mission. Use > mission status to see recent mission IDs."},{quoted:msg});
+      await sock.sendMessage(jid,{text:"I couldn't find a DEVORA task matching that request."},{quoted:msg});
       return true;
     }
     const taskId = String(selected.key).split(":").at(-1);
-    if (action === "audit") {
-      const audit = await pool.query(
-        "SELECT setting_value FROM bot_settings WHERE setting_key LIKE $1 ORDER BY updated_at DESC LIMIT 30",
-        ["devora_audit:" + ownerUserId + ":" + taskId + ":%"]
-      );
-      const lines = ["📋 DEVORA OPERATION AUDIT — " + taskId.slice(0,8)];
+    if (missionIntent === "audit") {
+      const audit = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key LIKE $1 ORDER BY updated_at DESC LIMIT 30",
+        ["devora_audit:" + ownerUserId + ":" + taskId + ":%"]);
+      const lines = ["📋 DEVORA ACTIVITY — " + taskId.slice(0,8)];
       for (const row of audit.rows.reverse()) {
-        const entry = row.setting_value || {};
-        lines.push(String(entry.status || "unknown").toUpperCase() + " · " + String(entry.tool || "tool") + " · " + String(entry.createdAt || ""));
-        if (entry.repository) lines.push("  " + entry.repository + (entry.path ? " / " + entry.path : ""));
-        if (entry.error) lines.push("  " + String(entry.error).slice(0,180));
+        const entry=row.setting_value||{};
+        lines.push(String(entry.status||"unknown").toUpperCase()+" · "+String(entry.tool||"tool")+" · "+String(entry.createdAt||""));
+        if(entry.repository) lines.push("  "+entry.repository+(entry.path?" / "+entry.path:""));
+        if(entry.error) lines.push("  "+String(entry.error).slice(0,180));
       }
-      await sock.sendMessage(jid,{text:lines.join("\n").slice(0,3500)},{quoted:msg});
+      await sock.sendMessage(jid,{text:lines.join("\\n").slice(0,3500)||"No recorded operations were found."},{quoted:msg});
       return true;
     }
-    if (action === "pause") {
+    if (missionIntent === "pause") {
       if (!["queued","running"].includes(String(selected.status))) {
-        await sock.sendMessage(jid,{text:"Only a queued or running mission can be paused."},{quoted:msg});
+        await sock.sendMessage(jid,{text:"That task isn't currently running or queued, so it can't be paused."},{quoted:msg});
         return true;
       }
-      const control = selected.status === "queued" ? {status:"paused",controlRequest:null,leaseToken:null,leaseUntil:null} : {controlRequest:"pause"};
-      await pool.query("UPDATE bot_settings SET setting_value=setting_value || $1::jsonb,updated_at=NOW() WHERE setting_key=$2",
-        [JSON.stringify(control),selected.key]);
-      await sock.sendMessage(jid,{text:"⏸️ Pause requested for mission " + taskId.slice(0,8) + ". The current tool operation, if any, will finish before it pauses."},{quoted:msg});
+      const control=selected.status==="queued"?{status:"paused",controlRequest:null,leaseToken:null,leaseUntil:null}:{controlRequest:"pause"};
+      await pool.query("UPDATE bot_settings SET setting_value=setting_value || $1::jsonb,updated_at=NOW() WHERE setting_key=$2",[JSON.stringify(control),selected.key]);
+      await sock.sendMessage(jid,{text:"⏸️ I've requested a pause for: "+String(selected.userRequest||"the active task").slice(0,180)+"."},{quoted:msg});
       return true;
     }
-    if (action === "resume") {
-      if (String(selected.status) !== "paused") {
-        await sock.sendMessage(jid,{text:"That mission is not paused."},{quoted:msg});
+    if (missionIntent === "resume") {
+      if(String(selected.status)!=="paused"){
+        await sock.sendMessage(jid,{text:"That task isn't paused at the moment."},{quoted:msg});
         return true;
       }
       await pool.query("UPDATE bot_settings SET setting_value=setting_value || $1::jsonb,updated_at=NOW() WHERE setting_key=$2",
         [JSON.stringify({status:"queued",controlRequest:null,leaseToken:null,leaseUntil:null,availableAt:new Date().toISOString()}),selected.key]);
-      await sock.sendMessage(jid,{text:"▶️ Mission " + taskId.slice(0,8) + " has been resumed."},{quoted:msg});
+      await sock.sendMessage(jid,{text:"▶️ I've resumed work on: "+String(selected.userRequest||"the paused task").slice(0,180)+"."},{quoted:msg});
       return true;
     }
-    if (action === "cancel") {
-      if (["completed","blocked","cancelled"].includes(String(selected.status))) {
-        await sock.sendMessage(jid,{text:"That mission has already finished."},{quoted:msg});
+    if (missionIntent === "cancel") {
+      if(["completed","blocked","cancelled"].includes(String(selected.status))){
+        await sock.sendMessage(jid,{text:"That task has already finished."},{quoted:msg});
         return true;
       }
-      if (selected.status === "running") {
-        await pool.query("UPDATE bot_settings SET setting_value=setting_value || $1::jsonb,updated_at=NOW() WHERE setting_key=$2",
-          [JSON.stringify({controlRequest:"cancel"}),selected.key]);
-      } else {
-        await pool.query("UPDATE bot_settings SET setting_value=setting_value || $1::jsonb,updated_at=NOW() WHERE setting_key=$2",
-          [JSON.stringify({status:"cancelled",controlRequest:null,leaseToken:null,leaseUntil:null,finishedAt:new Date().toISOString()}),selected.key]);
-      }
-      await sock.sendMessage(jid,{text:"⛔ Cancellation requested for mission " + taskId.slice(0,8) + ". The current tool operation, if any, will finish first."},{quoted:msg});
+      const control=selected.status==="running"?{controlRequest:"cancel"}:{status:"cancelled",controlRequest:null,leaseToken:null,leaseUntil:null,finishedAt:new Date().toISOString()};
+      await pool.query("UPDATE bot_settings SET setting_value=setting_value || $1::jsonb,updated_at=NOW() WHERE setting_key=$2",[JSON.stringify(control),selected.key]);
+      await sock.sendMessage(jid,{text:"⛔ I've requested cancellation of: "+String(selected.userRequest||"the task").slice(0,180)+"."},{quoted:msg});
       return true;
     }
   }
