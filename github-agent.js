@@ -903,6 +903,28 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
     return true;
   }
 
+  if (/^\.devora\s+status$/i.test(String(text || "").trim())) {
+    const result = await pool.query(
+      "SELECT setting_key, setting_value FROM bot_settings WHERE setting_key LIKE $1 AND setting_value->>'ownerUserId' = $2 ORDER BY updated_at DESC LIMIT 5",
+      [TASK_KEY_PREFIX + "%",ownerUserId]
+    );
+    if (!result.rowCount) {
+      await sock.sendMessage(jid,{text:"DEVORA has no recent missions for this chat. Send .devora ask <task> to start one."},{quoted:msg});
+      return true;
+    }
+    const lines = ["🛠️ DEVORA — RECENT MISSIONS"];
+    for (const row of result.rows) {
+      const task = row.setting_value || {};
+      lines.push("", "• " + String(task.status || "unknown").toUpperCase() + " — " + String(task.userRequest || "Development task").slice(0,140));
+      if (task.missionPlan?.steps?.length) {
+        for (const step of task.missionPlan.steps.slice(0,8)) lines.push("  " + step.id + ". [" + step.status + "] " + step.title.slice(0,100));
+      }
+      if (task.finalAnswer) lines.push("  Result: " + String(task.finalAnswer).slice(0,350));
+    }
+    await sock.sendMessage(jid,{text:lines.join("\n").slice(0,3500)},{quoted:msg});
+    return true;
+  }
+
   if (/^\.devora(?:\s+help|\s+menu)?$/i.test(String(text || "").trim())) {
     await sock.sendMessage(jid,{text:[
       "🛠️ DEVORA AI — AUTONOMOUS DEVELOPER",
