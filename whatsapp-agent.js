@@ -402,7 +402,7 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       await sock.sendMessage(groupJid, { poll: { name: question, values: options, selectableCount: Math.max(1, Math.min(Number(args.selectableCount) || 1, options.length)), toAnnouncementGroup: false } });
       return "Published the native WhatsApp group poll.";
     }
-    case "group_event": case "group_event_cancel": {
+    case "group_event": {
       const name = cleanString(args.name || args.eventName, 120);
       if (!name) throw new Error("Please provide the event name.");
       const startDate = toDate(args.startTime || args.startDate, "event start");
@@ -410,11 +410,31 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
         name, description: cleanString(args.description, 500),
         startDate, endDate: args.endTime || args.endDate ? toDate(args.endTime || args.endDate, "event end") : undefined,
         location: args.location && typeof args.location === "object" ? args.location : undefined,
-        isCancelled: action === "group_event_cancel",
+        isCancelled: false,
         extraGuestsAllowed: Boolean(args.extraGuestsAllowed)
       };
       await sock.sendMessage(groupJid, { event });
-      return action === "group_event" ? "Published the native WhatsApp group event." : "Published the native event cancellation update.";
+      return "Published the native WhatsApp group event.";
+    }
+    case "group_event_cancel": {
+      const original = args.__quotedMessage?.message || {};
+      const eventMessage = original.eventMessage || original.ephemeralMessage?.message?.eventMessage;
+      if (!eventMessage) throw new Error("Quote the existing native Group Event you want to cancel. I won't create a separate cancelled event.");
+      const startSeconds = Number(eventMessage.startTime);
+      if (!Number.isFinite(startSeconds) || !eventMessage.name) throw new Error("The quoted event is missing the required native event details.");
+      const event = {
+        name: eventMessage.name,
+        description: eventMessage.description,
+        startDate: new Date(startSeconds * 1000),
+        endDate: eventMessage.endTime ? new Date(Number(eventMessage.endTime) * 1000) : undefined,
+        location: eventMessage.location,
+        isCancelled: true,
+        extraGuestsAllowed: eventMessage.extraGuestsAllowed,
+        isScheduleCall: eventMessage.isScheduleCall,
+        messageSecret: original.messageContextInfo?.messageSecret
+      };
+      await sock.sendMessage(groupJid, { event });
+      return "Submitted the native Group Event cancellation using the original event context.";
     }
     case "group_join_requests":
       return "Pending join requests: " + safeJson(await sock.groupRequestParticipantsList(groupJid)).slice(0, 2500);
@@ -705,9 +725,9 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   if (parsed.args.__quotedKey && parsed.args.__quotedMessage?.key) {
     parsed.args.__quotedKey = { ...parsed.args.__quotedKey, ...parsed.args.__quotedMessage.key };
   }
-  if (parsed.action === "group_status_delete" && parsed.args.__quotedKey) {
+  if (["group_status_delete","group_event_cancel"].includes(parsed.action) && parsed.args.__quotedKey) {
     parsed.args.groupJid ||= parsed.args.__quotedKey.remoteJid;
-    parsed.args.messageId ||= parsed.args.__quotedKey.id;
+    if (parsed.action === "group_status_delete") parsed.args.messageId ||= parsed.args.__quotedKey.id;
   }
   if (HIGH_RISK.has(action.id)) {
     pendingConfirmations.set(key, { action: action.id, args: parsed.args, createdAt: Date.now() });
