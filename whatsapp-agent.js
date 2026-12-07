@@ -11,7 +11,7 @@ const ACTIONS = [
   ["group_picture","Change a group picture","group",true,"medium"],
   ["group_invite_link","Get a group's invite link","group",true,"low"],
   ["group_revoke_invite","Revoke a group's invite link","group",true,"high"],
-  ["group_join_invite","Join a group using an invite code","group",true,"medium"],
+  ["group_join_invite","Join a group using an invite code","group",true,"high"],
   ["group_invite_info","Inspect a group invite before joining","group",true,"low"],
   ["group_announcement_on","Make a group admin-announcement-only","group",true,"medium"],
   ["group_announcement_off","Allow all group members to send messages","group",true,"medium"],
@@ -29,8 +29,8 @@ const ACTIONS = [
   ["group_event","Create a native WhatsApp group event","group",true,"medium"],
   ["group_event_cancel","Publish a native group event cancellation","group",true,"high"],
   ["group_join_requests","List pending group join requests","group",true,"low"],
-  ["group_join_approve","Approve group join requests","group",true,"medium"],
-  ["group_join_reject","Reject group join requests","group",true,"medium"],
+  ["group_join_approve","Approve group join requests","group",true,"high"],
+  ["group_join_reject","Reject group join requests","group",true,"high"],
   ["group_ephemeral","Set a group's disappearing-message timer","group",true,"medium"],
   ["group_mention_all","Mention all members in a group message","group",true,"medium"],
   ["channel_create","Create a WhatsApp Channel","channel",true,"medium"],
@@ -580,11 +580,14 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       if (!quotedKey.fromMe) throw new Error("Alexa can only edit a message sent by this WhatsApp account.");
       await sock.sendMessage(quotedKey.remoteJid, { text, edit: quotedKey });
       return "Edited the message.";
-    case "message_delete":
+    case "message_delete": {
       if (!quotedKey && !args.messageId) throw new Error("Reply to the message to delete, or provide its messageId and chat JID.");
-      if (quotedKey?.remoteJid?.endsWith("@g.us") && !quotedKey.fromMe) await ensureBotGroupAdmin(sock, quotedKey.remoteJid);
-      await sock.sendMessage(quotedKey?.remoteJid || normalizeJid(args.chatJid) || jid, { delete: quotedKey || { remoteJid: normalizeJid(args.chatJid) || jid, id: String(args.messageId), fromMe: Boolean(args.fromMe) } });
+      const deleteChat = quotedKey?.remoteJid || normalizeJid(args.chatJid) || jid;
+      const deleteKey = quotedKey || { remoteJid: deleteChat, id: String(args.messageId), fromMe: Boolean(args.fromMe) };
+      if (deleteChat.endsWith("@g.us") && !deleteKey.fromMe) await ensureBotGroupAdmin(sock, deleteChat);
+      await sock.sendMessage(deleteChat, { delete: deleteKey });
       return "Sent the WhatsApp delete operation.";
+    }
     case "message_react":
       if (!quotedKey || !emoji) throw new Error("Reply to a message and specify an emoji reaction.");
       await sock.sendMessage(quotedKey.remoteJid, { react: { key: quotedKey, text: emoji } });
