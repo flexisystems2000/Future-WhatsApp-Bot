@@ -945,7 +945,7 @@ async function startBot() {
         }
 
         try {
-          const isDevoraMissionControl = /^mission\\s+(?:status|list|pause|resume|cancel|audit)(?:\\s+[a-f0-9-]{6,36})?$/i.test(ownerPrompt);
+          const isDevoraMissionControl = /^mission\s+(?:status|list|pause|resume|cancel|audit)(?:\s+[a-f0-9-]{6,36})?$/i.test(ownerPrompt);
           const route = isDevoraMissionControl ? "developer" : await classifyOwnerPrompt(ownerPrompt);
           if (route === "developer") {
             console.log("[Owner Router] Routed > request to DEVORA.");
