@@ -44,7 +44,8 @@ const ACTIONS = [
   ["channel_info","Retrieve Channel metadata","channel",true,"low"],
   ["channel_subscribers","Retrieve Channel subscriber information","channel",true,"low"],
   ["channel_publish","Publish a native Channel update","channel",true,"medium"],
-  ["channel_question","Publish a native Channel poll/question","channel",true,"medium"],
+  ["channel_poll","Publish a native WhatsApp Channel poll","channel",true,"medium"],
+  ["channel_question","Publish a native free-response WhatsApp Channel Question","channel",true,"medium"],
   ["channel_quiz","Publish a native WhatsApp Channel Quiz with a correct answer","channel",true,"medium"],
   ["channel_react","React to a Channel update","channel",true,"low"],
   ["channel_updates","Fetch recent Channel updates","channel",true,"low"],
@@ -137,6 +138,7 @@ const ACTION_ARGUMENTS = {
   channel_info: "channelJid",
   channel_subscribers: "channelJid",
   channel_publish: "channelJid, text",
+  channel_poll: "channelJid, question, options[], selectableCount?, hideVoter?, canAddOption?",
   channel_question: "channelJid, question (free-form response; no options)",
   channel_quiz: "channelJid, question, options[], correctAnswer",
   channel_react: "channelJid, serverId, emoji",
@@ -490,6 +492,23 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       if (!text) throw new Error("Please provide the Channel update text.");
       await sock.sendMessage(channelJid, { text });
       return "Published the Channel update.";
+    case "channel_poll": {
+      const question = cleanString(args.question || args.name, 255);
+      const options = Array.isArray(args.options) ? [...new Set(args.options.map(x => cleanString(x, 100)).filter(Boolean))].slice(0, 12) : [];
+      if (!question || options.length < 2) throw new Error("A Channel Poll needs a question and at least two distinct options.");
+      const selectableCount = Math.max(1, Math.min(Number(args.selectableCount) || 1, options.length));
+      await sock.sendMessage(channelJid, {
+        poll: {
+          name: question,
+          values: options,
+          selectableCount,
+          hideVoter: Boolean(args.hideVoter),
+          canAddOption: Boolean(args.canAddOption),
+          toAnnouncementGroup: false
+        }
+      });
+      return "Published the native WhatsApp Channel Poll.";
+    }
     case "channel_question": {
       const question = cleanString(args.question || args.name, 255);
       if (!question) throw new Error("Please provide the free-form Channel Question.");
