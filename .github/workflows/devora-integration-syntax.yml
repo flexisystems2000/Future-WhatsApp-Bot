@@ -4,6 +4,7 @@ on:
     branches:
       - devora/universal-platform-integrations
       - fix/neon-context-integration-recovery
+      - fix/render-startup-syntax-index763
 jobs:
   syntax:
     runs-on: ubuntu-latest
