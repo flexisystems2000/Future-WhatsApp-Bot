@@ -210,3 +210,27 @@ Legacy developer command prefixes such as `.github`, `.dev`, `.vercel`, and `.in
 
 `.mute` pauses ordinary public/customer auto-replies globally. The owner's `>` instructions remain available while muted. `.unmute` restores ordinary replies. The mute state is persisted in PostgreSQL.
  Tasks support open, in-progress and completed states. Email drafting stores the recipient, subject and body; it does **not** send email. Drafts and tasks are isolated by owner identity.
+
+
+## WhatsApp operations agent — 91 natural-language capabilities
+
+Alexa's WhatsApp operations are exposed through the owner-only `>` interface as agent intents, not as 90 separate dot commands. The intent classifier selects one of 91 registered capabilities; a separate executor validates arguments, checks group-admin requirements, requests confirmation for sensitive/destructive actions, and calls the existing `@flexisystems/baileys` socket.
+
+Examples:
+
+- `> Create a group called Science Project with 2348012345678 and 2348098765432`
+- `> Publish a native Channel Poll to 123456789@newsletter asking which topic to cover, with Physics and Chemistry as options`
+- `> Publish a native Channel Quiz to 123456789@newsletter: Which planet is known as the Red Planet? Options: Earth, Mars, Jupiter. Correct answer: Mars`
+- `> Create a group poll in 120363000000000000@g.us asking which day works, with Friday and Saturday as options`
+- `> Create a group event in 120363000000000000@g.us called Study Session, starting 2026-12-10T15:00:00Z`
+- `> React to the quoted message with ❤️`
+- `> Turn on Group Status moderation V2 for 120363000000000000@g.us`
+- `> Make a sticker from this image`
+
+For operations on an existing group or Channel, provide its actual JID rather than relying on an ambiguous group or Channel name. Message actions such as reply, edit, forward, react, pin, unpin, star, and Group Status deletion should quote the relevant original message. Group Event cancellation must quote the original native event.
+
+Native WhatsApp behavior is preferred: Channel Questions use the native free-form question message, Channel Quizzes use the native quiz poll message with its correct answer, Group Events use native event messages, Group Status uses the fork's native Group Status operation, and stickers are converted to WebP before sending. The catalogue marks 83 of its 91 capabilities as native WhatsApp operations; local AI/configuration capabilities use application logic. Unsupported protocol behavior is never reported as successful.
+
+High-impact actions—including removing participants, leaving groups, deleting messages or Channels, blocking contacts, changing ownership, and enabling moderation—require a separate `> confirm` response. Use `> cancel` to cancel a pending operation. Confirmation expires after five minutes.
+
+All 91 WhatsApp capabilities remain owner-only. Messages from other users cannot invoke this agent.

@@ -10,6 +10,7 @@ import { handleVercelCommand, handleVercelCallback } from "./vercel-integration.
 import { handleIntegrationsCommand, handlePlatformCallback, handlePendingPlatformToken } from "./platform-integrations.js";
 import { handleGitHubAgentRequest, startGitHubAgentWorker } from "./github-agent.js";
 import { buildContextMessages, mergeConversationSummary } from "./context-manager.js";
+import { handleWhatsAppAgentRequest, handleIncomingGroupStatusModeration, handleIncomingSmartReaction } from "./whatsapp-agent.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 const app = express();
@@ -233,6 +234,10 @@ function hasExplicitDevelopmentAction(prompt) {
   const value = String(prompt || "").trim().toLowerCase();
   if (!value) return false;
 
+  // WhatsApp operational requests belong to Alexa's WhatsApp agent, not DEVORA,
+  // even when the group/channel happens to be for a software project.
+  if (/\b(?:whatsapp\s+(?:group|channel|status|message|poll|quiz)|group\s+(?:for|with|named|called|poll|event|status|member|participant|invite)|channel\s+(?:for|with|named|called|quiz|poll|update|question)|contact\s+card|sticker|message\s+reaction)\b/i.test(value)) return false;
+
   // A request for an explanation or sample is not an instruction to change a project.
   if (/^(?:how|why|what)\s+(?:do|does|did|can|could|would|should|is|are)\s+i\b/.test(value)) return false;
   if (/^(?:explain|teach|describe|define|show me|give me)\b/.test(value)) return false;
@@ -254,8 +259,10 @@ async function classifyOwnerPrompt(prompt) {
       role: "system",
       content: [
         "Classify the owner's request for routing inside a WhatsApp AI assistant.",
-        "Return exactly one label: DEVELOPER, CHAT, MEMORY_SAVE, MEMORY_SHOW, MEMORY_FORGET, MISSION_STATUS, MISSION_PAUSE, MISSION_RESUME, MISSION_CANCEL, or MISSION_AUDIT.",
+        "Return exactly one label: DEVELOPER, WHATSAPP_ACTION, CHAT, MEMORY_SAVE, MEMORY_SHOW, MEMORY_FORGET, MISSION_STATUS, MISSION_PAUSE, MISSION_RESUME, MISSION_CANCEL, or MISSION_AUDIT.",
         "DEVELOPER means the owner wants you to DO work, not merely discuss it, on a real software project or the assistant system itself. This includes creating/building, inspecting/changing repositories, editing files, implementing features, debugging, running tests, improving the bot/agent, changing routing or prompts, configuring or repairing integrations/authentication/OAuth/token refresh, and implementing autonomous recovery or mission-resumption behaviour.",
+        "WHATSAPP_ACTION means the owner wants Alexa to perform an actual WhatsApp operation: manage groups or Channels, send messages/media/contacts, create native polls/quizzes/events, manage Status, reactions, moderation, contacts, or profile settings. These are WhatsApp-agent tasks, not DEVORA software-development tasks.",
+        "Examples: Create a WhatsApp group = WHATSAPP_ACTION; publish a native Channel Quiz = WHATSAPP_ACTION; send a contact card = WHATSAPP_ACTION; explain how Channel quizzes work = CHAT.",
         "CHAT means the owner only wants an explanation, tutorial, code example, review of pasted code without changing a project, general advice, study help, writing, or ordinary conversation.",
         "Examples: 'Build me a website' = DEVELOPER; 'Fix the login bug in my repo' = DEVELOPER; 'Inspect my GitHub project and update its README' = DEVELOPER; 'Run the tests and fix failures' = DEVELOPER; 'How do I build a website?' = CHAT; 'Explain this Python function' = CHAT; 'Write a sample JavaScript loop' = CHAT.",
         "If the owner asks for an action on a project, do not answer with a generic disclaimer that you cannot access repositories or deploy. Route it to DEVORA, which must inspect its actual available tools and report any real limitation.",
@@ -278,10 +285,11 @@ async function classifyOwnerPrompt(prompt) {
   ];
   try {
     const completion = await createAICompletion(messages, { maxTokens: 12, temperature: 0 });
-    const route = String(completion.choices?.[0]?.message?.content || "").trim().toUpperCase().match(/MEMORY_SAVE|MEMORY_SHOW|MEMORY_FORGET|MISSION_STATUS|MISSION_PAUSE|MISSION_RESUME|MISSION_CANCEL|MISSION_AUDIT|DEVELOPER|CHAT/)?.[0] || "CHAT";
+    const route = String(completion.choices?.[0]?.message?.content || "").trim().toUpperCase().match(/MEMORY_SAVE|MEMORY_SHOW|MEMORY_FORGET|MISSION_STATUS|MISSION_PAUSE|MISSION_RESUME|MISSION_CANCEL|MISSION_AUDIT|WHATSAPP_ACTION|DEVELOPER|CHAT/)?.[0] || "CHAT";
     if (route.startsWith("MISSION_")) return {route:"developer",missionIntent:route.slice(8).toLowerCase()};
     if (route.startsWith("MEMORY_") && explicitDevelopmentAction) return {route:"developer",missionIntent:null};
     if (route.startsWith("MEMORY_")) return {route,missionIntent:null};
+    if (route === "WHATSAPP_ACTION") return {route:"whatsapp",missionIntent:null};
     if (route === "DEVELOPER" || explicitDevelopmentAction) return {route:"developer",missionIntent:null};
     return {route:"chat",missionIntent:null};
   } catch (error) {
@@ -967,11 +975,34 @@ async function startBot() {
       const bodyType = getMessageType(msg);
       console.log(`[WhatsApp] Processing message: fromMe=${Boolean(isFromMe)} bodyType=${bodyType} textPresent=${Boolean(text)} textLength=${text.length}`);
 
+      // Group Status moderation is evaluated on the decoded native status message,
+      // never on ordinary group chat text or a simulated status announcement.
+      if (isGroup && (messageContent.groupStatusMessage || messageContent.groupStatusMessageV2)) {
+        try {
+          await handleIncomingGroupStatusModeration({ sock, pool, msg, messageContent });
+        } catch (error) {
+          console.error("[WhatsApp Moderation] Group Status enforcement failed:", error?.message || error);
+        }
+        continue;
+      }
+
       // Per-chat mute is a hard inbound gate. It blocks all customer commands and
       // automatic replies in this chat only; other chats remain unaffected.
       if (!isFromMe && state.mutedChats.has(jid)) {
         console.log(`[Mute] Ignoring inbound message in muted chat: ${jid}`);
         continue;
+      }
+
+      // Optional smart reactions run independently of customer auto-reply/Away Mode,
+      // but respect the per-chat mute gate above.
+      if (!isFromMe && text) {
+        handleIncomingSmartReaction({
+          sock, pool, msg, jid, text,
+          callAI: async messages => {
+            const completion = await createAICompletion(messages, { maxTokens: 80, temperature: 0 });
+            return completion.choices?.[0]?.message?.content || "";
+          }
+        }).catch(error => console.warn("[WhatsApp Smart Reactions] Handler failed:", error?.message || error));
       }
 
       // Dot commands are private owner controls. Ignore command-like messages from everyone else.
@@ -1008,6 +1039,21 @@ async function startBot() {
         }
 
         try {
+          // Pending WhatsApp action confirmations are consumed before general intent routing.
+          if (/^(?:confirm|yes,? confirm|go ahead|proceed|cancel|no|stop)$/i.test(ownerPrompt.trim())) {
+            const confirmationHandled = await handleWhatsAppAgentRequest({
+              sock, pool, msg, jid,
+              ownerUserId: getPromptUserId(msg, jid),
+              prompt: ownerPrompt,
+              recentMessagesById,
+              callAI: async messages => {
+                const completion = await createAICompletion(messages, { maxTokens: 450, temperature: 0 });
+                return completion.choices?.[0]?.message?.content || "";
+              }
+            });
+            if (confirmationHandled) continue;
+          }
+
           // AI classifies intent before any memory write or project routing.
           const classification = await classifyOwnerPrompt(ownerPrompt);
           const memoryRoutes = { MEMORY_SAVE: "REMEMBER_FACT", MEMORY_SHOW: "SHOW_KNOWLEDGE", MEMORY_FORGET: "FORGET_FACT" };
@@ -1019,6 +1065,29 @@ async function startBot() {
               const executed = await executeParsedAction(sock, msg, ownerAction, jid);
               if (executed) continue;
             }
+          }
+
+          if (classification.route === "whatsapp") {
+            console.log("[Owner Router] Routed > request to the WhatsApp intent agent.");
+            const handled = await handleWhatsAppAgentRequest({
+              sock, pool, msg, jid,
+              ownerUserId: getPromptUserId(msg, jid),
+              prompt: ownerPrompt,
+              recentMessagesById,
+              downloadMedia: async () => {
+                const imageMessage = messageContent?.imageMessage;
+                if (!imageMessage) return null;
+                const stream = await downloadContentFromMessage(imageMessage, "image");
+                let buffer = Buffer.alloc(0);
+                for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+                return buffer;
+              },
+              callAI: async messages => {
+                const completion = await createAICompletion(messages, { maxTokens: 450, temperature: 0 });
+                return completion.choices?.[0]?.message?.content || "";
+              }
+            });
+            if (handled) continue;
           }
 
           if (classification.route === "developer") {

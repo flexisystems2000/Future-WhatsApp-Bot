@@ -1,0 +1,85 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { listWhatsAppCapabilities, classifyWhatsAppIntent } from "../whatsapp-agent.js";
+
+test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
+  const capabilities = listWhatsAppCapabilities();
+  const ids = capabilities.map(item => item.id);
+  assert.equal(capabilities.length, 91);
+  assert.equal(new Set(ids).size, 91);
+});
+
+test("at least 60 percent of protocol-eligible capabilities use native Baileys operations", () => {
+  const capabilities = listWhatsAppCapabilities();
+  const eligible = capabilities.filter(item => item.category !== "automation");
+  const native = eligible.filter(item => item.native);
+  assert.ok(native.length / eligible.length >= 0.6);
+});
+
+test("accepts only an action from the registered capability catalogue", async () => {
+  const result = await classifyWhatsAppIntent("Publish a Channel Quiz", async () =>
+    JSON.stringify({ action: "channel_quiz", args: { channelJid: "123@newsletter" } })
+  );
+  assert.equal(result.action, "channel_quiz");
+  assert.equal(result.args.channelJid, "123@newsletter");
+});
+
+test("fails closed on model-generated actions outside the registry", async () => {
+  const result = await classifyWhatsAppIntent("Do something unknown", async () =>
+    JSON.stringify({ action: "delete_entire_account", args: {} })
+  );
+  assert.equal(result.action, "CHAT");
+});
+
+test("classifies Channel Questions as native free-form questions, not polls", async () => {
+  const question = "What topic should we cover next?";
+  const result = await classifyWhatsAppIntent("Ask my Channel: " + question, async () =>
+    JSON.stringify({ action: "channel_question", args: { channelJid: "123@newsletter", question } })
+  );
+  assert.equal(result.action, "channel_question");
+  assert.equal(result.args.question, question);
+  assert.equal(listWhatsAppCapabilities().find(item => item.id === "channel_question")?.native, true);
+});
+
+test("registers Channel Poll, free-form Question and Quiz as distinct native actions", () => {
+  const capabilities = new Map(listWhatsAppCapabilities().map(item => [item.id, item]));
+  for (const id of ["channel_poll", "channel_question", "channel_quiz"]) {
+    assert.equal(capabilities.get(id)?.native, true);
+  }
+});
+
+test("keeps the Channel Poll executor separate from the free-form Question and Quiz executors", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
+  assert.match(source, /case "channel_poll":[\s\S]*?poll:/);
+  assert.match(source, /sock\.sendMessage\(channelJid, \{ question: \{ text: question \} \}\)/);
+  assert.match(source, /correctAnswer: correct, pollType: 1/);
+});
+
+test("wires native Group Events, Group Status moderation and smart reactions", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
+  const index = await readFile(new URL("../index.js", import.meta.url), "utf8");
+  assert.match(source, /sock\.sendMessage\(groupJid, \{ event \}\)/);
+  assert.match(source, /sock\.sendGroupStatus\(groupJids, content\)/);
+  assert.match(index, /handleIncomingGroupStatusModeration/);
+  assert.match(index, /handleIncomingSmartReaction/);
+});
+
+test("every registered WhatsApp capability has an explicit executor case", async () => {
+  const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
+  const missing = listWhatsAppCapabilities()
+    .map(item => item.id)
+    .filter(id => !new RegExp('case\\s+"' + id + '"').test(source));
+  assert.deepEqual(missing, []);
+});
+
+test("classifies a native Channel Poll independently from a Channel Quiz", async () => {
+  const question = "Which topic should we cover?";
+  const result = await classifyWhatsAppIntent("Publish a Channel Poll: " + question, async () =>
+    JSON.stringify({ action: "channel_poll", args: { channelJid: "123@newsletter", question, options: ["Physics", "Chemistry"] } })
+  );
+  assert.equal(result.action, "channel_poll");
+  assert.deepEqual(result.args.options, ["Physics", "Chemistry"]);
+});

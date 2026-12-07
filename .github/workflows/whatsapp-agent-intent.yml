@@ -1,0 +1,22 @@
+name: WhatsApp agent intent checks
+on:
+  push:
+    branches:
+      - feat/whatsapp-agent-intent-90
+  pull_request:
+    branches:
+      - main
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check JavaScript syntax
+        run: |
+          node --check index.js
+          node --check whatsapp-agent.js
+      - name: Test intent registry
+        run: npm test
