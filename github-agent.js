@@ -242,6 +242,75 @@ async function executeTool(name, args, context) {
     return {repository:repo,command,args:commandArgs,exitCode:result.exitCode,stdout:clip(await result.stdout(),4500),stderr:clip(await result.stderr(),3000),note:"Executed inside the user isolated development microVM. A non-zero exit code means the command failed."};
   }
 
+  if (name === "create_workspace_checkpoint") {
+    const repo = safeRepo(args.repository);
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    const checkpointId = randomUUID().replaceAll("-","").slice(0,16);
+    const headResult = await sandbox.runCommand({cmd:"git",args:["rev-parse","HEAD"],cwd:repoPath});
+    if (headResult.exitCode !== 0) throw new Error("Could not identify the workspace base commit.");
+    const headSha = String(await headResult.stdout()).trim();
+    const stashBefore = await sandbox.runCommand({cmd:"git",args:["rev-parse","--verify","refs/stash"],cwd:repoPath});
+    const previousStash = stashBefore.exitCode === 0 ? String(await stashBefore.stdout()).trim() : "";
+    const saved = await sandbox.runCommand({
+      cmd:"git",args:["stash","push","--include-untracked","-m","devora-checkpoint-" + checkpointId],
+      cwd:repoPath,timeoutMs:30000
+    });
+    if (saved.exitCode !== 0) throw new Error("Could not capture the workspace checkpoint: " + clip(await saved.stderr(),500));
+    const stashAfter = await sandbox.runCommand({cmd:"git",args:["rev-parse","--verify","refs/stash"],cwd:repoPath});
+    let stashRef = "";
+    if (stashAfter.exitCode === 0) {
+      const candidate = String(await stashAfter.stdout()).trim();
+      if (candidate && candidate !== previousStash) {
+        stashRef = "refs/devora/checkpoints/" + checkpointId;
+        const pin = await sandbox.runCommand({cmd:"git",args:["update-ref",stashRef,candidate],cwd:repoPath});
+        if (pin.exitCode !== 0) throw new Error("Checkpoint was captured but could not be pinned safely.");
+        const reapplied = await sandbox.runCommand({cmd:"git",args:["stash","apply","--index",stashRef],cwd:repoPath,timeoutMs:30000});
+        if (reapplied.exitCode !== 0) throw new Error("Checkpoint is safely saved, but its changes could not be returned to the working tree. Checkpoint ID: " + checkpointId);
+      }
+    }
+    const checkpoint = {
+      checkpointId,repository:repo,repoPath,headSha,stashRef,
+      createdAt:new Date().toISOString()
+    };
+    await pool.query(
+      "INSERT INTO bot_settings (setting_key,setting_value) VALUES ($1,$2::jsonb)",
+      ["github_agent_checkpoint:" + ownerUserId + ":" + checkpointId,JSON.stringify(checkpoint)]
+    );
+    return {
+      created:true,checkpoint_id:checkpointId,repository:repo,
+      containsUncommittedChanges:Boolean(stashRef),
+      note:"Private workspace checkpoint saved. It does not change GitHub."
+    };
+  }
+
+  if (name === "restore_workspace_checkpoint") {
+    const repo = safeRepo(args.repository);
+    const checkpointId = String(args.checkpoint_id || "").trim();
+    if (!/^[a-f0-9]{16}$/.test(checkpointId)) throw new Error("Provide a valid checkpoint ID.");
+    const saved = await pool.query(
+      "SELECT setting_value FROM bot_settings WHERE setting_key=$1",
+      ["github_agent_checkpoint:" + ownerUserId + ":" + checkpointId]
+    );
+    const checkpoint = saved.rows[0]?.setting_value;
+    if (!checkpoint || checkpoint.repository?.toLowerCase() !== repo.toLowerCase()) {
+      throw new Error("That checkpoint was not found for this repository and user.");
+    }
+    const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
+    if (checkpoint.repoPath !== repoPath) throw new Error("The checkpoint belongs to a different private workspace.");
+    const reset = await sandbox.runCommand({cmd:"git",args:["reset","--hard",checkpoint.headSha],cwd:repoPath,timeoutMs:30000});
+    if (reset.exitCode !== 0) throw new Error("Could not restore the checkpoint base commit: " + clip(await reset.stderr(),500));
+    const clean = await sandbox.runCommand({cmd:"git",args:["clean","-fd"],cwd:repoPath,timeoutMs:30000});
+    if (clean.exitCode !== 0) throw new Error("Could not remove files created after the checkpoint: " + clip(await clean.stderr(),500));
+    if (checkpoint.stashRef) {
+      const apply = await sandbox.runCommand({cmd:"git",args:["stash","apply","--index",checkpoint.stashRef],cwd:repoPath,timeoutMs:30000});
+      if (apply.exitCode !== 0) throw new Error("The workspace was reset to the checkpoint base, but saved changes could not be reapplied: " + clip(await apply.stderr(),700));
+    }
+    return {
+      restored:true,checkpoint_id:checkpointId,repository:repo,
+      note:"Workspace restored to the saved checkpoint. Changes made after it were discarded only inside this private workspace; GitHub was not changed."
+    };
+  }
+
   if (name === "inspect_project") {
     const repo = safeRepo(args.repository);
     const { sandbox, repoPath } = await getRepoWorkspace(pool, ownerUserId, repo);
@@ -520,6 +589,8 @@ const toolDefinitions = [
   {type:"function",function:{name:"read_workspace_file",description:"Read a text file from the private repository workspace.",parameters:{type:"object",properties:{repository:{type:"string"},path:{type:"string"}},required:["repository","path"],additionalProperties:false}}},
   {type:"function",function:{name:"list_workspace_files",description:"List files in the private repository workspace, excluding dependency and Git internals.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
   {type:"function",function:{name:"run_workspace_command",description:"Run a supported development executable with separate argument strings inside the isolated workspace. Shells and arbitrary executables are not allowed. Use for dependency installation, builds, tests and language tooling.",parameters:{type:"object",properties:{repository:{type:"string"},command:{type:"string",enum:["npm","pnpm","yarn","node","python","python3","php","composer","git","rg","find","ls","cat","head","tail","wc","mkdir","cp","mv","rm","tsc","eslint","prettier"]},args:{type:"array",items:{type:"string"}},cwd:{type:"string"},timeout_ms:{type:"integer"}},required:["repository","command","args"],additionalProperties:false}}},
+  {type:"function",function:{name:"create_workspace_checkpoint",description:"Save a private rollback checkpoint of the repository HEAD and current tracked/untracked workspace changes. Use before substantial edits.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
+  {type:"function",function:{name:"restore_workspace_checkpoint",description:"Restore the private workspace to a saved checkpoint. This discards later workspace changes. Use only when the user explicitly requests rollback or a clear recovery need requires it.",parameters:{type:"object",properties:{repository:{type:"string"},checkpoint_id:{type:"string"}},required:["repository","checkpoint_id"],additionalProperties:false}}},
   {type:"function",function:{name:"inspect_project",description:"Build or refresh a durable project map: file structure, framework hints, package scripts, dependencies, README overview and Git status. Use early in a coding mission.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
   {type:"function",function:{name:"inspect_api_routes",description:"Discover likely API/server route declarations across common Node, Python and PHP frameworks. Static inspection only.",parameters:{type:"object",properties:{repository:{type:"string"}},required:["repository"],additionalProperties:false}}},
   {type:"function",function:{name:"create_mission_plan",description:"Create a durable ordered development mission plan before substantial multi-step work. Use 1-12 concise steps.",parameters:{type:"object",properties:{title:{type:"string"},steps:{type:"array",items:{type:"object",properties:{title:{type:"string"}},required:["title"],additionalProperties:false}}},required:["steps"],additionalProperties:false}}},
@@ -1065,7 +1136,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "The connected user's GitHub account is private. Never reveal credentials or another user's data.",
         "Start substantial work with inspect_project to build or refresh a project map. Use inspect_api_routes when tasks involve endpoints, API behavior, authentication or backend routing. Inspect only additional files needed for the request.",
         "You can create repositories (private by default; public only when explicitly requested), inspect repositories, read files, search code, create or replace files in the private workspace, delete workspace files when explicitly requested, create branches, run allowlisted checks, and provide GitHub ZIP/file download links.",
-        "For substantial multi-step coding work, create a durable mission plan with create_mission_plan, mark the current step with update_mission_step, and record completed or blocked steps as you proceed. Keep the plan updated as the task evolves.",
+        "For substantial multi-step coding work, create a durable mission plan with create_mission_plan, mark the current step with update_mission_step, and record completed or blocked steps as you proceed. Keep the plan updated as the task evolves. Before substantial edits, create_workspace_checkpoint and retain its checkpoint_id in the mission notes. Restore only when the user explicitly requests rollback or recovery clearly requires it; restoration discards later changes in this isolated workspace but never changes GitHub.",
         "Use workspace tools to list and read the cloned project, search relevant code, write files, and run project-specific commands. Use run_workspace_command for dependency installation, builds, tests, type checks, and language tooling. It runs only allowlisted executables with argument arrays inside the isolated microVM; never attempt shell execution.",
         "For coding work, prepare the private workspace, run inspect_project, inspect relevant source/config files, understand conventions, make coherent edits, install dependencies only when needed and run the project actual checks. Fix errors and rerun checks until they pass or a genuine blocker is reached.",
         "Keep mission progress durable. Use the project map to avoid repeatedly rediscovering files. Do not claim a step passed unless tool output confirms success.",
