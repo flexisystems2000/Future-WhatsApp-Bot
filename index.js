@@ -278,8 +278,9 @@ async function classifyOwnerPrompt(prompt) {
   ];
   try {
     const completion = await createAICompletion(messages, { maxTokens: 12, temperature: 0 });
-    const route = String(completion.choices?.[0]?.message?.content || "").trim().toUpperCase().match(/MISSION_STATUS|MISSION_PAUSE|MISSION_RESUME|MISSION_CANCEL|MISSION_AUDIT|DEVELOPER|CHAT/)?.[0] || "CHAT";
+    const route = String(completion.choices?.[0]?.message?.content || "").trim().toUpperCase().match(/MEMORY_SAVE|MEMORY_SHOW|MEMORY_FORGET|MISSION_STATUS|MISSION_PAUSE|MISSION_RESUME|MISSION_CANCEL|MISSION_AUDIT|DEVELOPER|CHAT/)?.[0] || "CHAT";
     if (route.startsWith("MISSION_")) return {route:"developer",missionIntent:route.slice(8).toLowerCase()};
+    if (route.startsWith("MEMORY_")) return {route,missionIntent:null};
     if (route === "DEVELOPER" || explicitDevelopmentAction) return {route:"developer",missionIntent:null};
     return {route:"chat",missionIntent:null};
   } catch (error) {
