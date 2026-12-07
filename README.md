@@ -112,3 +112,82 @@ The worker can run up to two isolated missions concurrently by default. Set `DEV
 When DEVORA changes `flexisystems2000/Future-WhatsApp-Bot` itself, publication is gated on a successful `npm test`, `npm build`, or relevant Node.js syntax check. Self-maintenance changes stay on a non-default feature branch. DEVORA does not change Render settings, deploy, or restart the live bot; those remain separate operator actions.
 
 
+
+
+## DEVORA universal platform integrations
+
+DEVORA supports an administrator-configured integration registry for external services with HTTPS APIs. Providers can use standard OAuth 2.0 authorisation-code flow or per-user bearer API tokens. Existing native GitHub and Vercel connections remain supported.
+
+Configure these Render environment variables:
+
+- `DEVORA_PLATFORM_PROVIDERS_JSON` — JSON array defining providers, authentication, API base URLs/host allowlists, and the exact API actions DEVORA may call.
+- `DEVORA_INTEGRATIONS_REDIRECT_URI` — optional shared OAuth callback URL. By default it is `PUBLIC_BASE_URL` (or `RENDER_EXTERNAL_URL`) plus `/integrations/callback`.
+
+Example provider registry (replace example OAuth credentials and endpoints with the provider's official API details):
+
+```json
+[
+  {
+    "id": "cloudflare",
+    "name": "Cloudflare",
+    "authType": "bearer",
+    "apiBaseUrl": "https://api.cloudflare.com/client/v4",
+    "actions": [
+      {
+        "id": "list_zones",
+        "description": "List the connected account's DNS zones",
+        "method": "GET",
+        "path": "/zones",
+        "queryKeys": ["per_page", "page"]
+      }
+    ]
+  },
+  {
+    "id": "supabase",
+    "name": "Supabase",
+    "authType": "bearer",
+    "allowedHosts": ["*.supabase.co"],
+    "apiKeyHeader": "apikey",
+    "actions": [
+      {
+        "id": "list_tables",
+        "description": "Read rows from an explicitly configured REST resource",
+        "method": "GET",
+        "path": "/rest/v1/{resource}",
+        "pathParams": ["resource"],
+        "queryKeys": ["select", "limit", "order"]
+      }
+    ]
+  },
+  {
+    "id": "example-oauth-service",
+    "name": "Example OAuth Service",
+    "authType": "oauth2",
+    "authorizeUrl": "https://service.example/oauth/authorize",
+    "tokenUrl": "https://service.example/oauth/token",
+    "apiBaseUrl": "https://api.service.example",
+    "clientIdEnv": "EXAMPLE_OAUTH_CLIENT_ID",
+    "clientSecretEnv": "EXAMPLE_OAUTH_CLIENT_SECRET",
+    "scopes": ["read"],
+    "actions": [
+      {
+        "id": "list_projects",
+        "description": "List projects in the connected account",
+        "method": "GET",
+        "path": "/v1/projects"
+      }
+    ]
+  }
+]
+```
+
+For a bearer provider with a fixed `apiBaseUrl`, connect in a private WhatsApp chat with `.integrations token <provider> <token>`. For providers with per-account API hosts, configure `allowedHosts` and connect with `.integrations token <provider> <https-api-base-url> <token>`. Prefer OAuth where the platform supports it. Never send API tokens in a group chat.
+
+Commands:
+
+- `.integrations list` — list configured providers and connection options.
+- `.integrations connect <provider>` — start OAuth for a provider.
+- `.integrations status` — view the current user's connected platforms.
+- `.integrations disconnect <provider>` — remove a saved connection.
+
+Every provider action is explicitly configured with an HTTP method, fixed relative path, and allowlisted path/query/body fields. DEVORA cannot supply arbitrary URLs or call unconfigured endpoints. API tokens and OAuth tokens are encrypted with `AUTH_ENCRYPTION_KEY` before storage. Destructive actions (DELETE or actions marked `allowDestructive: true`) require a clear explicit request in the user's original message. This registry supports API-based integrations; it does not automatically provide access to platforms that have no API or supported authentication flow.
