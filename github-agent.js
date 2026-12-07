@@ -669,6 +669,7 @@ async function runModel(messages) {
 export function shouldHandleGitHubIntent(text) {
   const value = String(text || "").trim();
   if (!value) return false;
+  if (/^\.integrations(?:\s|$)/i.test(value)) return false;
   if (/^\.devora(?:\s|$)/i.test(value)) return true;
   if (/^\.github(?:\s|$)/i.test(value)) return /^\.github\s+ask\b/i.test(value);
   if (/\bAPPROVE\s+[a-f0-9-]{8,64}\b/i.test(value)) return true;
