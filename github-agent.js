@@ -85,7 +85,7 @@ async function getRepoWorkspace(pool, ownerUserId, repoFullName, task) {
   const sandbox = await getDeveloperSandbox(pool, ownerUserId, task?.key);
   const safeName = repoFullName.toLowerCase().replace(/[^a-z0-9_.-]+/g, "-");
   const repoPath = "/tmp/future-whatsapp-workspace/github/" + safeName + "/" + taskWorkspaceSuffix(task);
-  await sandbox.runCommand({ cmd: "mkdir", args: ["-p", "/tmp/future-whatsapp-workspace/github"], cwd: "/" });
+  await sandbox.runCommand({ cmd: "mkdir", args: ["-p", path.posix.dirname(repoPath)], cwd: "/" });
   const check = await sandbox.runCommand({ cmd: "git", args: ["-C", repoPath, "rev-parse", "--is-inside-work-tree"], cwd: "/" });
   if (check.exitCode !== 0) {
     const token = await getGitHubAccessToken(pool, ownerUserId);
