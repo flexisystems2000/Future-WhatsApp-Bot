@@ -79,10 +79,10 @@ const ACTIONS = [
   ["smart_reactions_on","Enable AI-selected smart reactions","automation",false,"low"],
   ["smart_reactions_off","Disable AI-selected smart reactions","automation",false,"low"],
   ["smart_reactions_test","Suggest a contextual reaction without sending it","automation",false,"low"],
-  ["moderation_v1_on","Enable Group Status moderation V1 (remove unauthorised posts)","moderation",true,"high"],
-  ["moderation_v1_off","Disable Group Status moderation V1","moderation",true,"medium"],
-  ["moderation_v2_on","Enable Group Status moderation V2 (warnings and escalation)","moderation",true,"high"],
-  ["moderation_v2_off","Disable Group Status moderation V2","moderation",true,"medium"],
+  ["moderation_v1_on","Enable Group Status moderation V1 (remove unauthorised posts)","moderation",false,"high"],
+  ["moderation_v1_off","Disable Group Status moderation V1","moderation",false,"medium"],
+  ["moderation_v2_on","Enable Group Status moderation V2 (warnings and escalation)","moderation",false,"high"],
+  ["moderation_v2_off","Disable Group Status moderation V2","moderation",false,"medium"],
   ["moderation_status","Inspect Group Status moderation settings","moderation",false,"low"],
   ["contact_block","Block a WhatsApp contact","contact",true,"high"],
   ["contact_unblock","Unblock a WhatsApp contact","contact",true,"medium"],
@@ -737,7 +737,10 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   const action = ACTION_BY_ID.get(parsed.action);
   if (!action) return false;
   parsed.args.__quotedKey = getQuotedKey(msg, jid, sock);
-  parsed.args.__quotedMessage = parsed.args.__quotedKey ? (recentMessagesById?.get(parsed.args.__quotedKey.id) || null) : null;
+  const cachedQuotedMessage = parsed.args.__quotedKey ? (recentMessagesById?.get(parsed.args.__quotedKey.id) || null) : null;
+  parsed.args.__quotedMessage = cachedQuotedMessage || (parsed.args.__quotedKey && Object.keys(quotedContent).length
+    ? { key: parsed.args.__quotedKey, message: quotedContent }
+    : null);
   if (parsed.args.__quotedKey && parsed.args.__quotedMessage?.key) {
     parsed.args.__quotedKey = { ...parsed.args.__quotedKey, ...parsed.args.__quotedMessage.key };
   }
