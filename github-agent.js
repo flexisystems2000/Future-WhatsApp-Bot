@@ -1269,7 +1269,16 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
     );
     const tasks = found.rows.map(row => ({key:row.setting_key,...row.setting_value}));
     const active = tasks.filter(item => ["queued","running","paused"].includes(String(item.status)));
-    const selected = active[0] || tasks[0] || null;
+    const requestWords = String(text || "").replace(/^>\\s*/,"").toLowerCase().split(/\\W+/).filter(word => word.length > 2 && !["please","could","would","should","task","mission","work","this","that","current","latest","devora","clara","pause","resume","cancel","stop","continue","show","tell","what","status","history","activity","operations","audit"].includes(word));
+    const preferred = missionIntent === "resume" ? tasks.filter(item => item.status === "paused")
+      : missionIntent === "pause" || missionIntent === "cancel" ? active.filter(item => item.status !== "paused")
+      : missionIntent === "audit" ? tasks : active;
+    const scored = preferred.map(item => {
+      const description = String(item.userRequest || "").toLowerCase();
+      const score = requestWords.reduce((total,word) => total + (description.includes(word) ? 1 : 0),0);
+      return {item,score};
+    }).sort((a,b) => b.score-a.score);
+    const selected = scored[0]?.item || preferred[0] || tasks[0] || null;
     if (missionIntent === "status") {
       const lines = ["🛠️ DEVORA WORK STATUS"];
       for (const item of tasks.slice(0,8)) {
@@ -1381,7 +1390,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "For coding work, prepare the private workspace, run inspect_project, inspect relevant source/config files, understand conventions, make coherent edits, install dependencies only when needed and run the project actual checks. Fix errors and rerun checks until they pass or a genuine blocker is reached.",
         "Keep mission progress durable. Use the project map to avoid repeatedly rediscovering files. Do not claim a step passed unless tool output confirms success.",
         "The tool registry is the execution policy. Read-only inspections may run in parallel; writes and destructive operations must follow their declared policy. Every operation is recorded in a safe audit trail that excludes secrets and file contents. If an operation fails, diagnose the exact error, make at most three targeted repair attempts for that same failing check, rerun the check, and stop with a clear blocker if it still fails.",
-        "The owner can manage durable missions with > mission status, > mission pause [ID], > mission resume [ID], > mission cancel [ID], and > mission audit [ID]. A pause or cancellation takes effect at the next safe operation boundary.",
+        "The owner manages missions through natural-language requests classified by the main assistant. Never teach or require fixed mission commands. A pause or cancellation takes effect at the next safe operation boundary.",
         "Execute normal development work autonomously: create and edit project files, install required dependencies using supported package managers, run builds/tests/lint/type checks, diagnose failures, repair code, and rerun checks without asking for routine approval.",
         "When the requested coding work is complete, call prepare_publish to validate, commit, and push the changes automatically to a dedicated feature branch. Do not wait for an APPROVE token and never push directly to the repository default branch.",
         "If a check fails, make reasonable fixes and retry. If blocked by missing credentials, unavailable services, ambiguous product requirements, or a potentially destructive action outside the user's project workspace, explain the specific blocker instead of guessing.",
