@@ -637,16 +637,18 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       return action === "contact_block" ? "Blocked the contact." : "Unblocked the contact.";
     case "blocklist":
       return "Blocked contacts: " + safeJson(await sock.fetchBlocklist()).slice(0, 3000);
-    case "profile_name":
-      const name = cleanString(args.name, 80);
-      if (!name) throw new Error("Please provide the new profile name.");
-      await sock.updateProfileName(name);
+    case "profile_name": {
+      const profileName = cleanString(args.name, 80);
+      if (!profileName) throw new Error("Please provide the new profile name.");
+      await sock.updateProfileName(profileName);
       return "Updated the WhatsApp profile name.";
-    case "profile_status":
-      const status = cleanString(args.status || args.text, 139);
-      if (!status) throw new Error("Please provide the new About text.");
-      await sock.updateProfileStatus(status);
+    }
+    case "profile_status": {
+      const profileStatus = cleanString(args.status || args.text, 139);
+      if (!profileStatus) throw new Error("Please provide the new About text.");
+      await sock.updateProfileStatus(profileStatus);
       return "Updated the WhatsApp About text.";
+    }
     case "profile_picture":
       if (!imageBuffer) throw new Error("Attach the image you want to use as your profile picture.");
       await sock.updateProfilePicture(sock.user.id, imageBuffer);
