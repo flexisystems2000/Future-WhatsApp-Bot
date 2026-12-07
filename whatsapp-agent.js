@@ -212,7 +212,7 @@ export async function classifyWhatsAppIntent(prompt, callAI) {
   return { action: parsed.action, args };
 }
 
-async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, callAI }) {
+async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, callAI, imageBuffer }) {
   const quotedKey = args.__quotedKey || getQuotedKey(msg, jid, sock);
   const text = cleanString(args.text || args.message || args.caption, 4000);
   const emoji = cleanString(args.emoji || args.reaction, 16);
@@ -247,8 +247,8 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       return "Updated the group description.";
     case "group_picture": {
       await ensureBotGroupAdmin(sock, groupJid);
-      if (!args.imageUrl) throw new Error("Please provide an image URL for the group picture.");
-      await sock.updateProfilePicture(groupJid, { url: cleanString(args.imageUrl, 1000) });
+      if (!imageBuffer) throw new Error("Attach the image you want to use as the group picture.");
+      await sock.updateProfilePicture(groupJid, imageBuffer);
       return "Updated the group picture.";
     }
     case "group_invite_link": return "Group invite link: https://chat.whatsapp.com/" + await sock.groupInviteCode(groupJid);
@@ -291,7 +291,6 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       return "Group admins:\n" + metadata.participants.filter(p => p.admin).map(p => p.id + " — " + p.admin).join("\n");
     }
     case "group_leave":
-      await ensureBotGroupAdmin(sock, groupJid);
       await sock.groupLeave(groupJid);
       return "Alexa has left the group.";
     case "group_poll": {
@@ -342,8 +341,8 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       await sock.newsletterUpdateDescription(channelJid, cleanString(args.description, 500));
       return "Updated the Channel description.";
     case "channel_picture":
-      if (!args.imageUrl) throw new Error("Please provide an image URL for the Channel picture.");
-      await sock.newsletterUpdatePicture(channelJid, { url: cleanString(args.imageUrl, 1000) });
+      if (!imageBuffer) throw new Error("Attach the image you want to use as the Channel picture.");
+      await sock.newsletterUpdatePicture(channelJid, imageBuffer);
       return "Updated the Channel picture.";
     case "channel_picture_remove":
       await sock.newsletterRemovePicture(channelJid);
@@ -382,7 +381,7 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       await sock.newsletterReactMessage(channelJid, String(args.serverId), emoji);
       return "Reacted to the Channel update.";
     case "channel_updates":
-      return "Recent Channel updates: " + safeJson(await sock.newsletterFetchMessages("JID", channelJid, Math.max(1, Math.min(Number(args.limit) || 10, 30)), args.after || null, args.before || null)).slice(0, 3500);
+      return "Recent Channel updates: " + safeJson(await sock.newsletterFetchMessages("jid", channelJid, Math.max(1, Math.min(Number(args.limit) || 10, 30)), args.after || null, args.before || null)).slice(0, 3500);
     case "channel_delete":
       await sock.newsletterDelete(channelJid);
       return "Deleted the Channel.";
@@ -441,15 +440,24 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
     }
     case "image_send": case "video_send": case "audio_send": case "document_send": case "sticker_create": {
       const url = cleanString(args.mediaUrl || args.url || args.imageUrl, 1500);
-      if (!url || !/^https:\/\//i.test(url)) throw new Error("Please provide a secure HTTPS media URL.");
+      if (!imageBuffer && (!url || !/^https:\/\//i.test(url))) throw new Error("Attach an image or provide a secure HTTPS media URL.");
       const destination = normalizeJid(args.to || args.targetJid) || jid;
       const caption = cleanString(args.caption || args.text, 1000);
       const field = action === "image_send" ? "image" : action === "video_send" ? "video" : action === "audio_send" ? "audio" : action === "document_send" ? "document" : "sticker";
-      const payload = { [field]: { url }, ...(caption && field !== "audio" && field !== "sticker" ? { caption } : {}) };
+      if (field === "sticker") {
+        if (!imageBuffer) throw new Error("Attach the image you want converted into a WhatsApp sticker.");
+        const sharpModule = await import("sharp");
+        const sharp = sharpModule.default || sharpModule;
+        const stickerBuffer = await sharp(imageBuffer).rotate().resize(512, 512, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } }).webp({ quality: 85 }).toBuffer();
+        await sock.sendMessage(destination, { sticker: stickerBuffer });
+        return "Created and sent the image as a native WhatsApp WebP sticker.";
+      }
+      const media = imageBuffer && field === "image" ? imageBuffer : { url };
+      const payload = { [field]: media, ...(caption && field !== "audio" ? { caption } : {}) };
       if (field === "audio") payload.mimetype = cleanString(args.mimetype, 80) || "audio/mpeg";
       if (field === "document") payload.fileName = cleanString(args.fileName, 120) || "document";
       await sock.sendMessage(destination, payload);
-      return field === "sticker" ? "Sent the image as a sticker payload. WhatsApp rendering depends on the source being a supported sticker format." : "Sent the " + field + ".";
+      return "Sent the " + field + ".";
     }
 
     case "status_text":
@@ -458,15 +466,15 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       return "Published the text Status.";
     case "status_image": case "status_video": {
       const url = cleanString(args.mediaUrl || args.url || args.imageUrl, 1500);
-      if (!url || !/^https:\/\//i.test(url)) throw new Error("Please provide a secure HTTPS media URL.");
+      if (!imageBuffer && (!url || !/^https:\/\//i.test(url))) throw new Error("Attach an image or provide a secure HTTPS media URL.");
       const field = action === "status_image" ? "image" : "video";
-      await sock.sendMessage("status@broadcast", { [field]: { url }, caption: cleanString(args.caption || args.text, 1000) });
+      await sock.sendMessage("status@broadcast", { [field]: imageBuffer && field === "image" ? imageBuffer : { url }, caption: cleanString(args.caption || args.text, 1000) });
       return "Published the media Status.";
     }
     case "group_status_publish": {
       const groupJids = Array.isArray(args.groupJids) ? args.groupJids.map(normalizeJid).filter(j => j.endsWith("@g.us")) : [groupJid];
       if (!groupJids.length) throw new Error("Provide at least one target group JID.");
-      const content = text ? { text } : args.imageUrl ? { image: { url: cleanString(args.imageUrl, 1000) }, caption: cleanString(args.caption, 1000) } : null;
+      const content = text ? { text } : imageBuffer ? { image: imageBuffer, caption: cleanString(args.caption, 1000) } : null;
       if (!content) throw new Error("Provide text or an image URL for the Group Status.");
       await sock.sendGroupStatus(groupJids, content);
       return "Published the native Group Status.";
@@ -523,8 +531,8 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       await sock.updateProfileStatus(cleanString(args.status || args.text, 139));
       return "Updated the WhatsApp About text.";
     case "profile_picture":
-      if (!args.imageUrl) throw new Error("Please provide an HTTPS image URL.");
-      await sock.updateProfilePicture(sock.user.id, { url: cleanString(args.imageUrl, 1000) });
+      if (!imageBuffer) throw new Error("Attach the image you want to use as your profile picture.");
+      await sock.updateProfilePicture(sock.user.id, imageBuffer);
       return "Updated the profile picture.";
     case "profile_picture_remove":
       await sock.removeProfilePicture(sock.user.id);
@@ -574,7 +582,9 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
     return true;
   }
   try {
-    const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: action.id, args: parsed.args, callAI });
+    const imageActions = new Set(["group_picture","channel_picture","profile_picture","sticker_create","image_send","status_image","group_status_publish"]);
+    const imageBuffer = imageActions.has(action.id) && typeof arguments !== "undefined" ? await undefined : null;
+    const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: action.id, args: parsed.args, callAI, imageBuffer });
     await sock.sendMessage(jid, { text: "✅ " + result }, { quoted: msg });
   } catch (error) {
     console.error("[WhatsApp Agent] Action failed:", action.id, error?.message || error);
