@@ -127,6 +127,13 @@ function getQuotedText(msg) {
   const inner = quoted.ephemeralMessage?.message || quoted.viewOnceMessageV2?.message || quoted;
   return cleanString(inner.conversation || inner.extendedTextMessage?.text || inner.imageMessage?.caption || inner.videoMessage?.caption || inner.documentMessage?.caption, 500);
 }
+function destinationJid(args, fallback) {
+  const supplied = args.to || args.targetJid;
+  if (!supplied) return fallback;
+  const destination = normalizeJid(supplied);
+  if (!destination) throw new Error("The recipient must be a valid WhatsApp phone number or JID.");
+  return destination;
+}
 function requireGroup(args) {
   const groupJid = normalizeJid(args.groupJid || args.targetGroup);
   if (!groupJid || !groupJid.endsWith("@g.us")) throw new Error("Please provide the target group's WhatsApp group JID. I won't guess which group you mean.");
@@ -239,7 +246,9 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
     }
     case "group_rename":
       await ensureBotGroupAdmin(sock, groupJid);
-      await sock.groupUpdateSubject(groupJid, cleanString(args.name || args.subject, 100));
+      const subject = cleanString(args.name || args.subject, 100);
+      if (!subject) throw new Error("Please provide the new group name.");
+      await sock.groupUpdateSubject(groupJid, subject);
       return "Updated the group name.";
     case "group_description":
       await ensureBotGroupAdmin(sock, groupJid);
@@ -335,10 +344,14 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       return "Created the WhatsApp Channel: " + safeJson(result).slice(0, 1500);
     }
     case "channel_rename":
-      await sock.newsletterUpdateName(channelJid, cleanString(args.name, 100));
+      const name = cleanString(args.name, 100);
+      if (!name) throw new Error("Please provide the new Channel name.");
+      await sock.newsletterUpdateName(channelJid, name);
       return "Updated the Channel name.";
     case "channel_description":
-      await sock.newsletterUpdateDescription(channelJid, cleanString(args.description, 500));
+      const description = cleanString(args.description, 500);
+      if (!description) throw new Error("Please provide the Channel description.");
+      await sock.newsletterUpdateDescription(channelJid, description);
       return "Updated the Channel description.";
     case "channel_picture":
       if (!imageBuffer) throw new Error("Attach the image you want to use as the Channel picture.");
@@ -386,15 +399,19 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       await sock.newsletterDelete(channelJid);
       return "Deleted the Channel.";
     case "channel_transfer":
-      await sock.newsletterChangeOwner(channelJid, normalizeJid(args.newOwnerJid || args.newOwner));
+      const newOwner = normalizeJid(args.newOwnerJid || args.newOwner);
+      if (!newOwner) throw new Error("Please provide the new owner's WhatsApp number or JID.");
+      await sock.newsletterChangeOwner(channelJid, newOwner);
       return "Transferred Channel ownership.";
     case "channel_demote_admin":
-      await sock.newsletterDemote(channelJid, normalizeJid(args.adminJid || args.targetJid));
+      const adminJid = normalizeJid(args.adminJid || args.targetJid);
+      if (!adminJid) throw new Error("Please provide the Channel admin to demote.");
+      await sock.newsletterDemote(channelJid, adminJid);
       return "Demoted the Channel administrator.";
 
     case "message_send":
       if (!text) throw new Error("Please provide the message text.");
-      await sock.sendMessage(normalizeJid(args.to || args.targetJid) || jid, { text });
+      await sock.sendMessage(destinationJid(args, jid), { text });
       return "Message sent.";
     case "message_reply":
       if (!text || !quotedKey) throw new Error("Reply to a WhatsApp message and provide the reply text.");
@@ -430,18 +447,18 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       await sock.star(quotedKey.remoteJid, [quotedKey], action === "message_star");
       return action === "message_star" ? "Starred the message." : "Removed the message star.";
     case "contact_card":
-      await sock.sendMessage(normalizeJid(args.to || args.targetJid) || jid, { contacts: { displayName: cleanString(args.name, 120), contacts: [{ vcard: makeVCard(args) }] } });
+      await sock.sendMessage(destinationJid(args, jid), { contacts: { displayName: cleanString(args.name, 120), contacts: [{ vcard: makeVCard(args) }] } });
       return "Sent the contact card. Make sure you have permission to share this person's contact details.";
     case "location_send": {
       const lat = Number(args.latitude), lon = Number(args.longitude);
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) throw new Error("Please provide valid latitude and longitude.");
-      await sock.sendMessage(normalizeJid(args.to || args.targetJid) || jid, { location: { degreesLatitude: lat, degreesLongitude: lon, name: cleanString(args.name || args.label, 120) } });
+      await sock.sendMessage(destinationJid(args, jid), { location: { degreesLatitude: lat, degreesLongitude: lon, name: cleanString(args.name || args.label, 120) } });
       return "Shared the location.";
     }
     case "image_send": case "video_send": case "audio_send": case "document_send": case "sticker_create": {
       const url = cleanString(args.mediaUrl || args.url || args.imageUrl, 1500);
       if (!imageBuffer && (!url || !/^https:\/\//i.test(url))) throw new Error("Attach an image or provide a secure HTTPS media URL.");
-      const destination = normalizeJid(args.to || args.targetJid) || jid;
+      const destination = destinationJid(args, jid);
       const caption = cleanString(args.caption || args.text, 1000);
       const field = action === "image_send" ? "image" : action === "video_send" ? "video" : action === "audio_send" ? "audio" : action === "document_send" ? "document" : "sticker";
       if (field === "sticker") {
@@ -494,7 +511,9 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       await sock.sendMessage(quotedKey.remoteJid, { react: { key: quotedKey, text: emoji } });
       return "Reacted to the Status update.";
     case "status_privacy":
-      await sock.updateStatusPrivacy(cleanString(args.value || args.privacy, 40));
+      const privacy = cleanString(args.value || args.privacy, 40).toLowerCase();
+      if (!["all","contacts","contact_blacklist","none"].includes(privacy)) throw new Error("Status privacy must be one of: all, contacts, contact_blacklist, none.");
+      await sock.updateStatusPrivacy(privacy);
       return "Updated Status privacy. Confirm the selected privacy value in WhatsApp settings.";
 
     case "smart_reactions_on": case "smart_reactions_off":
@@ -526,10 +545,14 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
     case "blocklist":
       return "Blocked contacts: " + safeJson(await sock.fetchBlocklist()).slice(0, 3000);
     case "profile_name":
-      await sock.updateProfileName(cleanString(args.name, 80));
+      const name = cleanString(args.name, 80);
+      if (!name) throw new Error("Please provide the new profile name.");
+      await sock.updateProfileName(name);
       return "Updated the WhatsApp profile name.";
     case "profile_status":
-      await sock.updateProfileStatus(cleanString(args.status || args.text, 139));
+      const status = cleanString(args.status || args.text, 139);
+      if (!status) throw new Error("Please provide the new About text.");
+      await sock.updateProfileStatus(status);
       return "Updated the WhatsApp About text.";
     case "profile_picture":
       if (!imageBuffer) throw new Error("Attach the image you want to use as your profile picture.");
