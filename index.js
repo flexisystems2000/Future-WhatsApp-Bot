@@ -324,7 +324,7 @@ function getPromptUserId(msg, jid) {
   // Outgoing owner messages in any private chat belong to the connected account,
   // not to the recipient JID shown as remoteJid.
   if (msg?.key?.fromMe) {
-    const normalize = value => String(value || "").trim().toLowerCase().replace(/:\\d+(?=@)/, "");
+    const normalize = value => String(value || "").trim().toLowerCase().replace(/:\d+(?=@)/, "");
     const currentJid = normalize(jid);
     const ownJids = [sock?.user?.id,sock?.user?.lid].map(normalize).filter(Boolean);
     if (ownJids.includes(currentJid)) return jid;
