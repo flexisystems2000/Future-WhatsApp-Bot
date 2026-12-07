@@ -895,7 +895,7 @@ async function startBot() {
       if (isFromMe && isSelfChat && !isGroup && text && text.trim().startsWith(">")) {
         const ownerPrompt = text.trim().slice(1).trim();
         if (!ownerPrompt) {
-          await sock.sendMessage(jid,{text:"DEVORA is ready. Send > followed by an instruction, for example: > Build a website, > Connect GitHub, > Save a task, or > Write an email."},{quoted:msg});
+          await sock.sendMessage(jid,{text:"DEVORA is ready. Send > followed by an instruction, for example: > Build a website or > Connect GitHub."},{quoted:msg});
           continue;
         }
         const connectMatch = ownerPrompt.match(/^(?:please\s+)?(?:connect|link)\s+(?:to\s+)?(?:my\s+)?([a-z0-9][a-z0-9_-]*)(?:\s+(?:account|workspace|project))?$/i);
