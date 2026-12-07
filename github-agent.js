@@ -684,14 +684,6 @@ function isLikelyDevoraContinuation(text) {
 
 export async function shouldRouteToDevora({pool, ownerUserId, text}) {
   return Boolean(ownerUserId && shouldHandleGitHubIntent(text));
-  const recent = await pool.query(
-    "SELECT 1 FROM bot_settings WHERE setting_key LIKE $1 AND setting_value->>'ownerUserId' = $2 " +
-    "AND setting_value->>'status' IN ('completed','blocked') " +
-    "AND COALESCE(NULLIF(setting_value->>'createdAt','')::timestamptz, NOW()) > NOW() - INTERVAL '24 hours' " +
-    "ORDER BY updated_at DESC LIMIT 1",
-    [TASK_KEY_PREFIX + "%", ownerUserId]
-  );
-  return recent.rowCount > 0;
 }
 
 async function compactTaskHistory(pool, task) {
