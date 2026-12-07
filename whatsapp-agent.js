@@ -700,6 +700,9 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   if (!action) return false;
   parsed.args.__quotedKey = getQuotedKey(msg, jid, sock);
   parsed.args.__quotedMessage = parsed.args.__quotedKey ? (recentMessagesById?.get(parsed.args.__quotedKey.id) || null) : null;
+  if (parsed.args.__quotedKey && parsed.args.__quotedMessage?.key) {
+    parsed.args.__quotedKey = { ...parsed.args.__quotedKey, ...parsed.args.__quotedMessage.key };
+  }
   if (parsed.action === "group_status_delete" && parsed.args.__quotedKey) {
     parsed.args.groupJid ||= parsed.args.__quotedKey.remoteJid;
     parsed.args.messageId ||= parsed.args.__quotedKey.id;
