@@ -843,8 +843,7 @@ async function startBot() {
         }
       }
 
-      // Preserve the complete original message before command processing.
-      cacheRawMessage(msg);
+      // Raw messages are cached only after pending integration credentials are intercepted.
 
       const jid = msg.key.remoteJid;
       // Ignore WhatsApp Channels (newsletter chats) completely.
@@ -873,6 +872,9 @@ async function startBot() {
           await handlePendingPlatformToken({pool,sock,msg,text,jid,ownerUserId:getPromptUserId(msg,jid)})) {
         continue;
       }
+
+      // Do not cache pending access-token messages; all other messages remain inspectable.
+      cacheRawMessage(msg);
 
       // 1. Universal Disappearing Messages Reset
       if (!isFromMe && !state.checkedChats.has(jid)) {
