@@ -103,3 +103,10 @@ Recommended commands:
 - `.github connect` — connect GitHub securely.
 - `.dev start` — provision the private development workspace.
 - `.dev status` — inspect workspace status.
+
+
+## DEVORA parallel missions and self-maintenance
+
+The worker can run up to two isolated missions concurrently by default. Set `DEVORA_MAX_CONCURRENT_TASKS` to tune the limit (1–4). Each WhatsApp user still has at most one active mission at a time because that user's missions share one private microVM; different users run in separate microVMs. Independent read-only inspections inside a mission can also run concurrently.
+
+When DEVORA changes `flexisystems2000/Future-WhatsApp-Bot` itself, publication is gated on a successful `npm test`, `npm build`, or relevant Node.js syntax check. Self-maintenance changes stay on a non-default feature branch. DEVORA does not change Render settings, deploy, or restart the live bot; those remain separate operator actions.
