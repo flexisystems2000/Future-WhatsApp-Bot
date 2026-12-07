@@ -402,7 +402,7 @@ const toolDefinitions = [
 ];
 
 async function runModel(messages) {
-  if (!groqAgentKeys.length) throw new Error("GitHub Agent AI is not configured. Add GROQ_API_KEY (or GROQ_API_KEYS) to Render.");
+  if (!groqAgentKeys.length) throw new Error("DEVORA AI is not configured. Add GROQ_API_KEY (or GROQ_API_KEYS) to Render.");
 
   let lastError;
   for (let attempt = 0; attempt < groqAgentKeys.length; attempt++) {
@@ -420,7 +420,7 @@ async function runModel(messages) {
       console.error(`[DEVORA] Groq reasoning model failed (${GROQ_AGENT_MODEL}):`, error?.message || error);
     }
   }
-  throw lastError || new Error("Groq GitHub Agent model is unavailable.");
+  throw lastError || new Error("Groq DEVORA reasoning model is unavailable.");
 }
 
 export function shouldHandleGitHubIntent(text) {
