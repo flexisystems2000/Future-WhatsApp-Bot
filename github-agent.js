@@ -107,8 +107,13 @@ async function getRepoWorkspace(pool, ownerUserId, repoFullName, task) {
   const repoPath = "/tmp/future-whatsapp-workspace/github/" + safeName + "/" + taskWorkspaceSuffix(task);
   await sandbox.runCommand({ cmd: "mkdir", args: ["-p", path.posix.dirname(repoPath)], cwd: "/" });
   const check = await sandbox.runCommand({ cmd: "git", args: ["-C", repoPath, "rev-parse", "--is-inside-work-tree"], cwd: "/" });
+  let token = await getGitHubAccessToken(pool, ownerUserId, {task});
+  // Verify the exact repository before using or cloning a workspace. A 401 triggers
+  // one secure refresh attempt; without a valid refresh token the mission is blocked
+  // and the owner is sent through the private OAuth reconnection flow.
+  await githubRequest(token,"/repos/" + repoFullName,{}, {pool,ownerUserId,task});
+  token = await getGitHubAccessToken(pool, ownerUserId, {task});
   if (check.exitCode !== 0) {
-    const token = await getGitHubAccessToken(pool, ownerUserId, {task});
     const cloned = await sandbox.runCommand({
       cmd: "git",
       args: ["clone", "--depth", "1", "https://github.com/" + repoFullName + ".git", repoPath],
@@ -607,7 +612,7 @@ async function executeToolInternal(name, args, context) {
 
   if (name === "prepare_publish") {
     const repo = safeRepo(args.repository);
-    if (repo.toLowerCase() === "flexisystems2000/clara-assistant") {
+    if (isSelfMaintenanceRepository(repo)) {
       const passed = Array.isArray(task.selfChecks) ? task.selfChecks : [];
       if (!passed.some(item => ["npm test","npm build","node syntax check"].includes(item.check))) {
         throw new Error("Self-maintenance safety gate: run and pass npm test, npm build, or a Node.js syntax check before publishing changes to the bot itself.");
