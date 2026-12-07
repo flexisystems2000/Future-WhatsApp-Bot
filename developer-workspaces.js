@@ -51,7 +51,7 @@ async function ensureTaskWorkspace(ownerUserId, taskId) {
         timeout: 45 * 60 * 1000,
         persistent: true,
         networkPolicy: "allow-all",
-        tags: { product: "future-whatsapp-bot", workspace: name, isolation: "devora-task" }
+        tags: { product: "clara-assistant", workspace: name, isolation: "devora-task" }
       });
     } catch (createError) {
       sandbox = await getSandboxByName(name, config).catch(() => { throw createError; });
@@ -111,7 +111,7 @@ async function ensureWorkspace(pool, ownerUserId) {
         timeout: 45 * 60 * 1000,
         persistent: true,
         networkPolicy: "allow-all",
-        tags: { product: "future-whatsapp-bot", workspace: name }
+        tags: { product: "clara-assistant", workspace: name }
       });
     } catch (createError) {
       sandbox = await getSandboxByName(name, config).catch(() => {
