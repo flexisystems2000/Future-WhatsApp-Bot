@@ -909,7 +909,7 @@ async function startBot() {
       }
 
       // Universal platform connections are private per-user commands.
-      if (text && /^\\.integrations(?:\\s|$)/i.test(text.trim())) {
+      if (text && /^\.integrations(?:\s|$)/i.test(text.trim())) {
         try {
           await handleIntegrationsCommand({pool,sock,msg,text,jid,ownerUserId:getPromptUserId(msg,jid)});
         } catch (error) {
