@@ -3,7 +3,7 @@ import { randomUUID, createHash } from "node:crypto";
 import path from "node:path";
 import { getGitHubAccessToken, refreshGitHubAccessToken, handleGitHubCommand } from "./github-integration.js";
 import { getDeveloperSandbox, stopDeveloperSandbox } from "./developer-workspaces.js";
-import { listPlatformConnections, listPlatformActions, executePlatformAction } from "./platform-integrations.js";
+import { listPlatformConnections, listPlatformActions, executePlatformAction, handleIntegrationsCommand } from "./platform-integrations.js";
 
 // Each execution handles a bounded chunk, then persists and automatically requeues the task.
 // There is no total task-round limit; repeated identical tool calls are detected separately.
@@ -142,7 +142,7 @@ async function executeToolInternal(name, args, context) {
   if (name === "list_platform_actions") return {availableActions:await listPlatformActions()};
   if (name === "execute_platform_action") {
     const explicitDeleteIntent = /\b(delete|remove|destroy|revoke|cancel|terminate|drop)\b/i.test(String(task?.userRequest || ""));
-    return executePlatformAction(pool,ownerUserId,{...args,explicit_user_intent:Boolean(args.explicit_user_intent && explicitDeleteIntent)});
+    return executePlatformAction(pool,ownerUserId,{...args,task,explicit_user_intent:Boolean(args.explicit_user_intent && explicitDeleteIntent)});
   }
   if (task?.repository && args && typeof args === "object" && "repository" in args) {
     args = {...args,repository:task.repository};
@@ -987,7 +987,11 @@ async function deliverPendingNotification(pool, sock) {
   if (!task) return false;
   try {
     if (task.authRecoveryRequired) {
-      await handleGitHubCommand({pool,sock,msg:null,text:".github connect",jid:task.jid,ownerUserId:task.ownerUserId});
+      if (task.authRecoveryProvider && task.authRecoveryProvider !== "github") {
+        await handleIntegrationsCommand({pool,sock,msg:null,text:".integrations connect " + task.authRecoveryProvider,jid:task.jid,ownerUserId:task.ownerUserId});
+      } else {
+        await handleGitHubCommand({pool,sock,msg:null,text:".github connect",jid:task.jid,ownerUserId:task.ownerUserId});
+      }
     }
     await sock.sendMessage(task.jid, { text:String(task.finalAnswer || "Your DEVORA task has finished.").slice(0,3500) });
     await pool.query(
@@ -1093,7 +1097,7 @@ async function executePendingToolCalls(pool, task) {
         const result = await executeTool(call.function.name,args,{pool,ownerUserId:task.ownerUserId,task});
         return {call,result};
       } catch (error) {
-        return {call,result:{error:String(error?.message || error).slice(0,500)},authRecoveryRequired:error?.code === "GITHUB_REAUTH_REQUIRED"};
+        return {call,result:{error:String(error?.message || error).slice(0,500)},authRecoveryRequired:["GITHUB_REAUTH_REQUIRED","PLATFORM_REAUTH_REQUIRED"].includes(error?.code),authRecoveryProvider:error?.providerId || (error?.code === "GITHUB_REAUTH_REQUIRED" ? "github" : null)};
       }
     }));
     for (const {call,result} of outputs) {
@@ -1104,14 +1108,16 @@ async function executePendingToolCalls(pool, task) {
       });
     }
     const authRecoveryRequired=outputs.some(item=>item.authRecoveryRequired);
+    const authRecoveryProvider=outputs.find(item=>item.authRecoveryRequired)?.authRecoveryProvider || null;
     await updateTask(pool,task,{
       messages:task.messages,
       authRecoveryRequired:authRecoveryRequired || Boolean(task.authRecoveryRequired),
-      authRecoveryReason:authRecoveryRequired ? "GitHub rejected the saved access token and no valid refresh was available." : task.authRecoveryReason || null,
+      authRecoveryReason:authRecoveryRequired ? "The selected integration rejected its saved credential and no valid refresh was available." : task.authRecoveryReason || null,
+      authRecoveryProvider:authRecoveryRequired ? (authRecoveryProvider || "github") : task.authRecoveryProvider || null,
       leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
     });
     if (authRecoveryRequired) {
-      await finishTask(pool,task,"blocked","GitHub requires secure account reauthorization. I’m starting the private GitHub connection flow now. After you authorize it, I’ll verify repository access and resume this saved mission automatically.");
+      await finishTask(pool,task,"blocked","The connected platform requires secure reauthorization. I’m starting its private reconnection flow now. After you authorize it, I’ll verify access and resume this saved mission automatically.");
       return false;
     }
     console.log("[DEVORA] Ran " + outputs.length + " independent read-only inspections in parallel.");
@@ -1163,7 +1169,8 @@ async function executePendingToolCalls(pool, task) {
       }
       result = await executeTool(call.function.name,args,{pool,ownerUserId:task.ownerUserId,task});
     } catch (error) {
-      authRecoveryRequired=error?.code === "GITHUB_REAUTH_REQUIRED";
+      authRecoveryRequired=["GITHUB_REAUTH_REQUIRED","PLATFORM_REAUTH_REQUIRED"].includes(error?.code);
+      var authRecoveryProvider=error?.providerId || (error?.code === "GITHUB_REAUTH_REQUIRED" ? "github" : null);
       result = {error:String(error?.message || error).slice(0,500)};
     }
 
@@ -1176,7 +1183,8 @@ async function executePendingToolCalls(pool, task) {
       messages:task.messages,
       ...(authRecoveryRequired ? {
         authRecoveryRequired:true,
-        authRecoveryReason:"GitHub rejected the saved access token and no valid refresh was available."
+        authRecoveryReason:"The selected integration rejected its saved credential and no valid refresh was available.",
+        authRecoveryProvider:authRecoveryProvider || "github"
       } : {}),
       leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
     });
