@@ -889,6 +889,22 @@ async function startBot() {
       }
 
 
+      // Natural-language account connection shortcuts; no integration command prefix is required.
+      const naturalConnect = text && text.trim().match(/^(?:please\\s+)?(?:connect|link)\\s+(?:my\\s+)?([a-z0-9][a-z0-9_-]*)(?:\\s+(?:account|workspace))?$/i);
+      if (naturalConnect) {
+        const provider = naturalConnect[1].toLowerCase();
+        const connectionText = provider === "github" ? ".github connect" : provider === "vercel" ? ".vercel connect" : ".integrations connect " + provider;
+        try {
+          if (provider === "github") await handleGitHubCommand({pool,sock,msg,text:connectionText,jid,ownerUserId:getPromptUserId(msg,jid)});
+          else if (provider === "vercel") await handleVercelCommand({pool,sock,msg,text:connectionText,jid,ownerUserId:getPromptUserId(msg,jid)});
+          else await handleIntegrationsCommand({pool,sock,msg,text:connectionText,jid,ownerUserId:getPromptUserId(msg,jid)});
+        } catch (error) {
+          console.error("[Integrations] Natural connection request failed:",error?.message || error);
+          await sock.sendMessage(jid,{text:"❌ I couldn't start that platform connection. Please try again."},{quoted:msg}).catch(() => {});
+        }
+        continue;
+      }
+
       // DEVORA AI natural-language development requests and explicit .devora/.github agent requests.
       const devoraOwnerUserId = getPromptUserId(msg, jid);
       if (text && await shouldRouteToDevora({pool, ownerUserId:devoraOwnerUserId, text:text.trim()})) {
