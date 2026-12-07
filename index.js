@@ -692,7 +692,15 @@ async function callGroqChatWithHistory(systemPrompt, jid, userText) {
 }
 
 async function callGroqGemini(systemPrompt, userText) {
-  return callGroqChatWithHistory(systemPrompt, "default_system", userText);
+  // Internal classifiers and fact extractors must be stateless. Reusing a shared
+  // "default_system" chat history allowed stale classifier outputs and deleted
+  // memories to contaminate unrelated future decisions.
+  const messages = [
+    {role:"system",content:systemPrompt},
+    {role:"user",content:userText}
+  ];
+  const completion = await createAICompletion(messages,{maxTokens:700});
+  return completion.choices[0]?.message?.content || "No response generated.";
 }
 
 // --- Natural Language Command Parser ---
