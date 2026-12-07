@@ -228,7 +228,7 @@ Examples:
 
 For operations on an existing group or Channel, provide its actual JID rather than relying on an ambiguous group or Channel name. Message actions such as reply, edit, forward, react, pin, unpin, star, and Group Status deletion should quote the relevant original message. Group Event cancellation must quote the original native event.
 
-Native WhatsApp behavior is preferred: Channel Questions are sent as native Channel polls, Channel Quizzes use the native quiz poll message with its correct answer, Group Events use native event messages, Group Status uses the fork's native Group Status operation, and stickers are converted to WebP before sending. The catalogue marks 86 of its 90 capabilities as using native Baileys operations; local AI/configuration capabilities use application logic. Unsupported protocol behavior is never reported as successful.
+Native WhatsApp behavior is preferred: Channel Questions use the native free-form question message, Channel Quizzes use the native quiz poll message with its correct answer, Group Events use native event messages, Group Status uses the fork's native Group Status operation, and stickers are converted to WebP before sending. The catalogue marks 86 of its 90 capabilities as using native Baileys operations; local AI/configuration capabilities use application logic. Unsupported protocol behavior is never reported as successful.
 
 High-impact actions—including removing participants, leaving groups, deleting messages or Channels, blocking contacts, changing ownership, and enabling moderation—require a separate `> confirm` response. Use `> cancel` to cancel a pending operation. Confirmation expires after five minutes.
 
