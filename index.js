@@ -988,9 +988,16 @@ async function startBot() {
           // main assistant, rather than treating the word "delete" as a coding task.
           const ownerAction = await parseNaturalCommand(ownerPrompt);
           const memoryActions = new Set(["REMEMBER_FACT", "SHOW_KNOWLEDGE", "FORGET_FACT"]);
-          if (memoryActions.has(ownerAction?.action)) {
-            console.log("[Owner Router] Handling Alexa knowledge action locally:", ownerAction.action);
-            const executed = await executeParsedAction(sock, msg, ownerAction, jid);
+          const isNaturalMemoryDeletion = /\\b(?:delete|remove|forget|erase)\\b/i.test(ownerPrompt) &&
+            /\\b(?:saved\\s+fact|fact|memory|knowledge|saved\\s+rule|rule|restriction|instruction|what\\s+i\\s+(?:said|saved|told))\\b/i.test(ownerPrompt);
+          const resolvedOwnerAction = memoryActions.has(ownerAction?.action)
+            ? ownerAction
+            : isNaturalMemoryDeletion
+              ? { action: "FORGET_FACT", value: ownerPrompt }
+              : null;
+          if (resolvedOwnerAction) {
+            console.log("[Owner Router] Handling Alexa knowledge action locally:", resolvedOwnerAction.action);
+            const executed = await executeParsedAction(sock, msg, resolvedOwnerAction, jid);
             if (executed) continue;
           }
 
