@@ -213,7 +213,8 @@ async function validateAndSaveBearerToken(pool, ownerUserId, provider, token) {
     providerId:provider.id, connectedAt:new Date().toISOString()
   });
   await recordPlatformAuthEvent(pool,ownerUserId,provider,"bearer_reconnect","succeeded","The replacement bearer credential passed its validation endpoint.");
-  await resumeBlockedPlatformTasks(pool,ownerUserId,provider.id);
+  const resumed=await resumeBlockedPlatformTasks(pool,ownerUserId,provider.id);
+  return resumed;
 }
 
 export async function handlePendingPlatformToken({pool,sock,msg,text,jid,ownerUserId}) {
@@ -327,7 +328,7 @@ export async function handleIntegrationsCommand({ pool, sock, msg, text, jid, ow
         text:"🔐 Connect " + provider.name + " using the secure authorisation page. This link expires in 10 minutes.",
         footer:"DEVORA Integrations",
         nativeFlow:[{text:"Connect " + provider.name,url:url.toString()}]
-      }, { quoted:msg });
+      }, msg ? { quoted:msg } : {});
       return true;
     }
     if (action === "token") {
