@@ -207,16 +207,20 @@ export async function handleIntegrationsCommand({ pool, sock, msg, text, jid, ow
       if (!provider || provider.authType !== "bearer") throw new Error("That provider is not configured for API-token authentication.");
       if (!token || token.length < 8 || token.length > 8000) throw new Error("Provide a valid API token.");
       let apiBaseUrl = provider.apiBaseUrl;
-      let apiToken = token;
-      if (/^https:\/\//i.test(parts[0] || "")) {
-        apiBaseUrl = parts.shift();
-        apiToken = parts.join(" ");
-      }
+      let apiToken = parts.join(" ");
+      if (!apiBaseUrl) apiBaseUrl = parts.shift();
       if (!apiBaseUrl) throw new Error("Provide the API base URL followed by the token for this provider.");
+      apiToken = parts.join(" ");
       const parsedBase = safeHttpsUrl(apiBaseUrl,provider.name + " API base URL");
-      const hostAllowed = provider.allowedHosts.some(host => host.startsWith("*.") ? parsedBase.hostname.endsWith(host.slice(1)) && parsedBase.hostname !== host.slice(2) : parsedBase.hostname === host);
-      if (!hostAllowed) throw new Error("That API host is not on the administrator's allowlist for this provider.");
       if (parsedBase.port && parsedBase.port !== "443") throw new Error("Only standard HTTPS API endpoints are allowed.");
+      let hostAllowed = false;
+      if (provider.apiBaseUrl) {
+        const configuredBase = new URL(provider.apiBaseUrl);
+        hostAllowed = parsedBase.origin === configuredBase.origin && parsedBase.pathname.replace(/\/$/,"") === configuredBase.pathname.replace(/\/$/,"");
+      } else {
+        hostAllowed = provider.allowedHosts.some(host => host.startsWith("*.") ? parsedBase.hostname.endsWith(host.slice(1)) && parsedBase.hostname !== host.slice(2) : parsedBase.hostname === host);
+      }
+      if (!hostAllowed) throw new Error("That API host is not on the administrator's allowlist for this provider.");
       if (!apiToken || apiToken.length < 8 || apiToken.length > 8000) throw new Error("Provide a valid API token.");
       await setSetting(pool, connectionKey(ownerUserId,id), {
         encryptedCredentials:encrypt({accessToken:apiToken,apiBaseUrl:parsedBase.toString().replace(/\/$/,"")}),
@@ -277,7 +281,7 @@ export async function handlePlatformCallback({ pool, req, res, sock }) {
       providerId:provider.id, connectedAt:new Date().toISOString()
     });
     if (sock) await sock.sendMessage(stateData.ownerUserId,{text:"✅ " + provider.name + " is now connected to DEVORA."}).catch(() => {});
-    return res.status(200).send("<!doctype html><html><meta name="viewport" content="width=device-width"><title>Connected</title><body style="font-family:system-ui;background:#0b1220;color:#e5e7eb;padding:48px;text-align:center"><h1>✓ " + provider.name.replace(/[&<>]/g,"") + " connected</h1><p>You can return to WhatsApp.</p></body></html>");
+    return res.status(200).send('<!doctype html><html><meta name="viewport" content="width=device-width"><title>Connected</title><body style="font-family:system-ui;background:#0b1220;color:#e5e7eb;padding:48px;text-align:center"><h1>✓ ' + provider.name.replace(/[&<>"]/g,"") + ' connected</h1><p>You can return to WhatsApp.</p></body></html>');
   } catch (error) {
     console.error("[Integrations] OAuth callback failed:",error?.message || error);
     return res.status(500).send("Could not complete the platform connection. Return to WhatsApp and try again.");
