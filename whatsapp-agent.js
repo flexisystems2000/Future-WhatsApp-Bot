@@ -404,7 +404,8 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args }) {
       return "Message sent.";
     case "message_reply":
       if (!text || !quotedKey) throw new Error("Reply to a WhatsApp message and provide the reply text.");
-      await sock.sendMessage(quotedKey.remoteJid, { text }, { quoted: msg });
+      if (!args.__quotedMessage) throw new Error("The original quoted message is not available in the recent-message cache. Please quote it again and retry.");
+      await sock.sendMessage(quotedKey.remoteJid, { text }, { quoted: args.__quotedMessage });
       return "Replied to the quoted message.";
     case "message_forward":
       if (!quotedKey) throw new Error("Reply to the message you want forwarded.");
