@@ -1264,8 +1264,8 @@ async function handlePublicCommands(sock, msg, text, jid, isFromMe) {
 ▫️ \`.imagine [prompt]\` - Generate image via Puter AI
 ▫️ \`.unmute\` - Unmute bot in this chat
 ▫️ \`.prompt [instructions]\` - Personalise your AI
-▫️ \.devora help\ - DEVORA autonomous developer agent
-▫️ \.dev help\ - Private DEVORA workspace
+▫️ .devora help — DEVORA autonomous developer agent
+▫️ .dev help — Private DEVORA workspace
 ▫️ \`.menu\` - Display available commands`;
 
     if (isFromMe) {
