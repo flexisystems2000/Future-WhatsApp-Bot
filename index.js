@@ -890,7 +890,7 @@ async function startBot() {
 
 
       // Natural-language account connection shortcuts; no integration command prefix is required.
-      const naturalConnect = text && text.trim().match(/^(?:please\s+)?(?:connect|link)\s+(?:my\s+)?([a-z0-9][a-z0-9_-]*)(?:\s+(?:account|workspace))?$/i);
+      const naturalConnect = text && text.trim().match(/^(?:please\s+)?(?:connect|link)\s+(?:to\s+)?(?:my\s+)?([a-z0-9][a-z0-9_-]*)(?:\s+(?:account|workspace|project))?$/i);
       if (naturalConnect) {
         const provider = naturalConnect[1].toLowerCase();
         const connectionText = provider === "github" ? ".github connect" : provider === "vercel" ? ".vercel connect" : ".integrations connect " + provider;
