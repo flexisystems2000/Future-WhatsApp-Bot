@@ -846,6 +846,9 @@ async function startBot() {
       // Raw messages are cached only after pending integration credentials are intercepted.
 
       const jid = msg.key.remoteJid;
+      // Extract the body before pending-token interception and owner-prefix routing.
+      // This must be initialized before any condition reads text.
+      const text = getMessageBody(msg);
       // Ignore WhatsApp Channels (newsletter chats) completely.
       // Channel JIDs use the @newsletter suffix and must never reach commands or AI.
       if (typeof jid === "string" && jid.endsWith("@newsletter")) continue;
@@ -899,7 +902,6 @@ async function startBot() {
       }
 
       const messageContent = unwrapMessageContent(msg.message);
-      const text = getMessageBody(msg);
       const bodyType = getMessageType(msg);
       console.log(`[WhatsApp] Processing message: fromMe=${Boolean(isFromMe)} bodyType=${bodyType} textPresent=${Boolean(text)} textLength=${text.length}`);
 
