@@ -73,7 +73,7 @@ function loadProviders() {
       tokenAuthMethod: item.tokenAuthMethod === "client_secret_basic" ? "client_secret_basic" : "client_secret_post",
       tokenRequestFormat: item.tokenRequestFormat === "json" ? "json" : "form",
       redirectUri: String(item.redirectUri || process.env.DEVORA_INTEGRATIONS_REDIRECT_URI ||
-        ((process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || "https://future-whatsapp-bot.onrender.com").replace(/\/$/, "") + "/integrations/callback"))
+        ((process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || (() => { throw new Error("Set PUBLIC_BASE_URL or RENDER_EXTERNAL_URL before starting platform OAuth."); })()).replace(/\/$/, "") + "/integrations/callback"))
     };
     if (authType === "oauth2" && (!provider.authorizeUrl || !provider.tokenUrl || !provider.clientIdEnv || !provider.clientSecretEnv)) {
       throw new Error("OAuth provider " + id + " requires authorizeUrl, tokenUrl, clientIdEnv and clientSecretEnv.");
