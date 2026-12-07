@@ -1,9 +1,9 @@
 import OpenAI from "openai";
 import { randomUUID, createHash } from "node:crypto";
 import path from "node:path";
-import { getGitHubAccessToken } from "./github-integration.js";
+import { getGitHubAccessToken, refreshGitHubAccessToken, handleGitHubCommand } from "./github-integration.js";
 import { getDeveloperSandbox, stopDeveloperSandbox } from "./developer-workspaces.js";
-import { listPlatformConnections, listPlatformActions, executePlatformAction } from "./platform-integrations.js";
+import { listPlatformConnections, listPlatformActions, executePlatformAction, handleIntegrationsCommand } from "./platform-integrations.js";
 
 // Each execution handles a bounded chunk, then persists and automatically requeues the task.
 // There is no total task-round limit; repeated identical tool calls are detected separately.
@@ -31,6 +31,16 @@ function safeRepo(value) {
   return repo;
 }
 
+function extractExplicitRepository(value) {
+  const match = String(value || "").match(/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
+  return match ? safeRepo(match[1]) : null;
+}
+
+function isSelfMaintenanceRepository(repository) {
+  const configured = String(process.env.DEVORA_SELF_REPOSITORY || "flexisystems2000/Future-WhatsApp-Bot").trim().toLowerCase();
+  return String(repository || "").trim().toLowerCase() === configured;
+}
+
 function safeRepoPath(value) {
   const raw = String(value || "").trim();
   if (!raw || raw.includes("\0") || path.isAbsolute(raw)) throw new Error("Use a relative repository file path.");
@@ -39,7 +49,7 @@ function safeRepoPath(value) {
   return normalized;
 }
 
-async function githubRequest(token, endpoint, options = {}) {
+async function githubRequest(token, endpoint, options = {}, authContext = null) {
   const response = await fetch("https://api.github.com" + endpoint, {
     ...options,
     headers: {
@@ -48,12 +58,21 @@ async function githubRequest(token, endpoint, options = {}) {
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "Alexa AI",
       ...(options.headers || {})
-    }
+    },
+    signal:options.signal || AbortSignal.timeout(20000)
   });
   const body = await response.json().catch(() => ({}));
+  if (response.status === 401 && authContext?.pool && authContext?.ownerUserId && !authContext.retried) {
+    const renewed = await refreshGitHubAccessToken(authContext.pool,authContext.ownerUserId,{task:authContext.task});
+    return githubRequest(renewed,endpoint,options,{...authContext,retried:true});
+  }
   if (!response.ok) {
     const detail = body?.message || ("HTTP " + response.status);
-    throw new Error("GitHub API: " + detail);
+    const error = new Error("GitHub API: " + detail);
+    error.status = response.status;
+    if (response.status === 401) error.code = "GITHUB_REAUTH_REQUIRED";
+    if (response.status === 403) error.code = "GITHUB_PERMISSION_DENIED";
+    throw error;
   }
   return body;
 }
@@ -88,8 +107,13 @@ async function getRepoWorkspace(pool, ownerUserId, repoFullName, task) {
   const repoPath = "/tmp/future-whatsapp-workspace/github/" + safeName + "/" + taskWorkspaceSuffix(task);
   await sandbox.runCommand({ cmd: "mkdir", args: ["-p", path.posix.dirname(repoPath)], cwd: "/" });
   const check = await sandbox.runCommand({ cmd: "git", args: ["-C", repoPath, "rev-parse", "--is-inside-work-tree"], cwd: "/" });
+  let token = await getGitHubAccessToken(pool, ownerUserId, {task});
+  // Verify the exact repository before using or cloning a workspace. A 401 triggers
+  // one secure refresh attempt; without a valid refresh token the mission is blocked
+  // and the owner is sent through the private OAuth reconnection flow.
+  await githubRequest(token,"/repos/" + repoFullName,{}, {pool,ownerUserId,task});
+  token = await getGitHubAccessToken(pool, ownerUserId, {task});
   if (check.exitCode !== 0) {
-    const token = await getGitHubAccessToken(pool, ownerUserId);
     const cloned = await sandbox.runCommand({
       cmd: "git",
       args: ["clone", "--depth", "1", "https://github.com/" + repoFullName + ".git", repoPath],
@@ -118,14 +142,17 @@ async function executeToolInternal(name, args, context) {
   if (name === "list_platform_actions") return {availableActions:await listPlatformActions()};
   if (name === "execute_platform_action") {
     const explicitDeleteIntent = /\b(delete|remove|destroy|revoke|cancel|terminate|drop)\b/i.test(String(task?.userRequest || ""));
-    return executePlatformAction(pool,ownerUserId,{...args,explicit_user_intent:Boolean(args.explicit_user_intent && explicitDeleteIntent)});
+    return executePlatformAction(pool,ownerUserId,{...args,task,explicit_user_intent:Boolean(args.explicit_user_intent && explicitDeleteIntent)});
   }
-  const token = await getGitHubAccessToken(pool, ownerUserId);
+  if (task?.repository && args && typeof args === "object" && "repository" in args) {
+    args = {...args,repository:task.repository};
+  }
+  const token = await getGitHubAccessToken(pool, ownerUserId, {task});
 
   if (name === "list_repositories") {
     // Return compact repository records so the model can see the complete result
     // instead of repeatedly requesting the same truncated response.
-    const repos = await githubRequest(token, "/user/repos?per_page=100&sort=updated&visibility=all");
+    const repos = await githubRequest(token, "/user/repos?per_page=100&sort=updated&visibility=all", {}, {pool,ownerUserId,task});
     return {
       totalReturned:repos.length,
       repositories:repos.map(r => ({ full_name:r.full_name, private:r.private })),
@@ -148,7 +175,7 @@ async function executeToolInternal(name, args, context) {
       method:"POST",
       headers:{"Content-Type":"application/json"},
       body:JSON.stringify(payload)
-    });
+    }, {pool,ownerUserId,task});
     return {
       full_name:created.full_name,
       private:Boolean(created.private),
@@ -161,7 +188,7 @@ async function executeToolInternal(name, args, context) {
 
   if (name === "download_repository") {
     const repo = safeRepo(args.repository);
-    const meta = await githubRequest(token, "/repos/" + repo);
+    const meta = await githubRequest(token, "/repos/" + repo, {}, {pool,ownerUserId,task})
     const ref = String(args.ref || meta.default_branch || "main").trim();
     if (!ref || ref.length > 250) throw new Error("Provide a valid branch, tag, or commit reference.");
     return {
@@ -176,10 +203,10 @@ async function executeToolInternal(name, args, context) {
   if (name === "download_repository_file") {
     const repo = safeRepo(args.repository);
     const filePath = safeRepoPath(args.path);
-    const meta = await githubRequest(token, "/repos/" + repo);
+    const meta = await githubRequest(token, "/repos/" + repo, {}, {pool,ownerUserId,task})
     const ref = String(args.ref || meta.default_branch || "main").trim();
     const query = "?ref=" + encodeURIComponent(ref);
-    const data = await githubRequest(token, "/repos/" + repo + "/contents/" + filePath.split("/").map(encodeURIComponent).join("/") + query);
+    const data = await githubRequest(token, "/repos/" + repo + "/contents/" + filePath.split("/").map(encodeURIComponent).join("/") + query, {}, {pool,ownerUserId,task})
     if (Array.isArray(data) || data.type !== "file") throw new Error("That path is not a single file.");
     return {
       repository:repo,
@@ -193,10 +220,10 @@ async function executeToolInternal(name, args, context) {
 
   if (name === "inspect_repository") {
     const repo = safeRepo(args.repository);
-    const meta = await githubRequest(token, "/repos/" + repo);
+    const meta = await githubRequest(token, "/repos/" + repo, {}, {pool,ownerUserId,task})
     const ref = args.ref || meta.default_branch;
-    const branch = await githubRequest(token, "/repos/" + repo + "/branches/" + encodeURIComponent(ref));
-    const tree = await githubRequest(token, "/repos/" + repo + "/git/trees/" + branch.commit.sha + "?recursive=1");
+    const branch = await githubRequest(token, "/repos/" + repo + "/branches/" + encodeURIComponent(ref), {}, {pool,ownerUserId,task})
+    const tree = await githubRequest(token, "/repos/" + repo + "/git/trees/" + branch.commit.sha + "?recursive=1", {}, {pool,ownerUserId,task})
     return {
       full_name:meta.full_name,
       description:meta.description,
@@ -213,7 +240,7 @@ async function executeToolInternal(name, args, context) {
     const repo = safeRepo(args.repository);
     const filePath = safeRepoPath(args.path);
     const ref = args.ref ? "?ref=" + encodeURIComponent(args.ref) : "";
-    const data = await githubRequest(token, "/repos/" + repo + "/contents/" + filePath.split("/").map(encodeURIComponent).join("/") + ref);
+    const data = await githubRequest(token, "/repos/" + repo + "/contents/" + filePath.split("/").map(encodeURIComponent).join("/") + ref, {}, {pool,ownerUserId,task})
     if (Array.isArray(data) || !data.content || data.encoding !== "base64") throw new Error("That path is not a readable text file.");
     const content = Buffer.from(data.content, "base64").toString("utf8");
     return { path:filePath, sha:data.sha, content:clip(content, 6000) };
@@ -553,7 +580,7 @@ async function executeToolInternal(name, args, context) {
       checkAttempts,
       repairBudgetExceeded:repairBudgetExceeded ? check : null
     });
-    if (repo.toLowerCase() === "flexisystems2000/clara-assistant" && result.exitCode === 0) {
+    if (isSelfMaintenanceRepository(repo) && result.exitCode === 0) {
       const passed = Array.isArray(task.selfChecks) ? task.selfChecks : [];
       task.selfChecks = [...passed.filter(item => item.check !== check), {check,passedAt:new Date().toISOString()}];
       await updateTask(pool,task,{selfChecks:task.selfChecks});
@@ -571,21 +598,21 @@ async function executeToolInternal(name, args, context) {
     // If a worker restarts after GitHub accepted the request but before Neon
     // saved the tool result, reuse the existing PR instead of creating a duplicate.
     const headFilter = head.includes(":") ? head : repo.split("/")[0] + ":" + head;
-    const existing = await githubRequest(token, "/repos/" + repo + "/pulls?state=all&head=" + encodeURIComponent(headFilter) + "&base=" + encodeURIComponent(base));
+    const existing = await githubRequest(token, "/repos/" + repo + "/pulls?state=all&head=" + encodeURIComponent(headFilter) + "&base=" + encodeURIComponent(base), {}, {pool,ownerUserId,task})
     const matching = existing.find(item => item.title === title);
     if (matching) return { number:matching.number, url:matching.html_url, state:matching.state, existing:true };
     const pr = await githubRequest(token, "/repos/" + repo + "/pulls", {
       method:"POST",
       headers:{"Content-Type":"application/json"},
       body:JSON.stringify({title,head,base,body})
-    });
+    }, {pool,ownerUserId,task});
     return { number:pr.number, url:pr.html_url, state:pr.state };
   }
 
 
   if (name === "prepare_publish") {
     const repo = safeRepo(args.repository);
-    if (repo.toLowerCase() === "flexisystems2000/clara-assistant") {
+    if (isSelfMaintenanceRepository(repo)) {
       const passed = Array.isArray(task.selfChecks) ? task.selfChecks : [];
       if (!passed.some(item => ["npm test","npm build","node syntax check"].includes(item.check))) {
         throw new Error("Self-maintenance safety gate: run and pass npm test, npm build, or a Node.js syntax check before publishing changes to the bot itself.");
@@ -669,13 +696,13 @@ async function executeToolInternal(name, args, context) {
       await pool.query("DELETE FROM bot_settings WHERE setting_key=$1", [pendingKey]);
       throw new Error("The workspace changed after review. Nothing was published. Prepare a new review and ask the user to approve it.");
     }
-    const token = await getGitHubAccessToken(pool, ownerUserId);
+    const token = await getGitHubAccessToken(pool, ownerUserId, {task});
     const branch = "fwb/ai-updates-" + reviewId;
     const checkout = await sandbox.runCommand({cmd:"git",args:["switch","-c",branch],cwd:repoPath});
     if (checkout.exitCode !== 0) throw new Error("Could not create the publication branch: " + clip(await checkout.stderr(),500));
     const add = await sandbox.runCommand({cmd:"git",args:["add","-A"],cwd:repoPath});
     if (add.exitCode !== 0) throw new Error("Could not stage the reviewed changes.");
-    await sandbox.runCommand({cmd:"git",args:["config","user.name","Clara"],cwd:repoPath});
+    await sandbox.runCommand({cmd:"git",args:["config","user.name","Alexa AI"],cwd:repoPath});
     await sandbox.runCommand({cmd:"git",args:["config","user.email","bot@users.noreply.github.com"],cwd:repoPath});
     const message = String(args.commit_message || ("Apply AI-assisted updates (" + reviewId + ")")).trim().slice(0,120);
     const commit = await sandbox.runCommand({cmd:"git",args:["commit","-m",message],cwd:repoPath});
@@ -748,6 +775,7 @@ async function recordToolAudit(pool, task, name, args, outcome, error = null) {
 async function executeTool(name, args, context) {
   const {pool,task} = context;
   try {
+    if (task?.repository && args && typeof args === "object" && "repository" in args) args = {...args,repository:task.repository};
     assertToolPolicy(name,args,task);
     const result = await executeToolInternal(name,args,context);
     await recordToolAudit(pool,task,name,args,"succeeded").catch(error =>
@@ -958,6 +986,13 @@ async function deliverPendingNotification(pool, sock) {
   const task = await claimPendingNotification(pool);
   if (!task) return false;
   try {
+    if (task.authRecoveryRequired) {
+      if (task.authRecoveryProvider && task.authRecoveryProvider !== "github") {
+        await handleIntegrationsCommand({pool,sock,msg:null,text:".integrations connect " + task.authRecoveryProvider,jid:task.jid,ownerUserId:task.ownerUserId});
+      } else {
+        await handleGitHubCommand({pool,sock,msg:null,text:".github connect",jid:task.jid,ownerUserId:task.ownerUserId});
+      }
+    }
     await sock.sendMessage(task.jid, { text:String(task.finalAnswer || "Your DEVORA task has finished.").slice(0,3500) });
     await pool.query(
       "UPDATE bot_settings SET setting_value = setting_value || $1::jsonb, updated_at = NOW() " +
@@ -1062,7 +1097,7 @@ async function executePendingToolCalls(pool, task) {
         const result = await executeTool(call.function.name,args,{pool,ownerUserId:task.ownerUserId,task});
         return {call,result};
       } catch (error) {
-        return {call,result:{error:String(error?.message || error).slice(0,500)}};
+        return {call,result:{error:String(error?.message || error).slice(0,500)},authRecoveryRequired:["GITHUB_REAUTH_REQUIRED","PLATFORM_REAUTH_REQUIRED"].includes(error?.code),authRecoveryProvider:error?.providerId || (error?.code === "GITHUB_REAUTH_REQUIRED" ? "github" : null)};
       }
     }));
     for (const {call,result} of outputs) {
@@ -1072,10 +1107,19 @@ async function executePendingToolCalls(pool, task) {
         content:clip(JSON.stringify(result),MAX_TOOL_OUTPUT)
       });
     }
+    const authRecoveryRequired=outputs.some(item=>item.authRecoveryRequired);
+    const authRecoveryProvider=outputs.find(item=>item.authRecoveryRequired)?.authRecoveryProvider || null;
     await updateTask(pool,task,{
       messages:task.messages,
+      authRecoveryRequired:authRecoveryRequired || Boolean(task.authRecoveryRequired),
+      authRecoveryReason:authRecoveryRequired ? "The selected integration rejected its saved credential and no valid refresh was available." : task.authRecoveryReason || null,
+      authRecoveryProvider:authRecoveryRequired ? (authRecoveryProvider || "github") : task.authRecoveryProvider || null,
       leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
     });
+    if (authRecoveryRequired) {
+      await finishTask(pool,task,"blocked","The connected platform requires secure reauthorization. I’m starting its private reconnection flow now. After you authorize it, I’ll verify access and resume this saved mission automatically.");
+      return false;
+    }
     console.log("[DEVORA] Ran " + outputs.length + " independent read-only inspections in parallel.");
     return true;
   }
@@ -1117,6 +1161,7 @@ async function executePendingToolCalls(pool, task) {
     }
 
     let result;
+    let authRecoveryRequired=false;
     try {
       if (call.function.name === "create_pull_request" &&
           !/\b(create|open|submit|make)\s+(?:a\s+)?(?:pull request|PR)\b/i.test(task.userRequest || "")) {
@@ -1124,6 +1169,8 @@ async function executePendingToolCalls(pool, task) {
       }
       result = await executeTool(call.function.name,args,{pool,ownerUserId:task.ownerUserId,task});
     } catch (error) {
+      authRecoveryRequired=["GITHUB_REAUTH_REQUIRED","PLATFORM_REAUTH_REQUIRED"].includes(error?.code);
+      var authRecoveryProvider=error?.providerId || (error?.code === "GITHUB_REAUTH_REQUIRED" ? "github" : null);
       result = {error:String(error?.message || error).slice(0,500)};
     }
 
@@ -1134,8 +1181,17 @@ async function executePendingToolCalls(pool, task) {
     });
     await updateTask(pool, task, {
       messages:task.messages,
+      ...(authRecoveryRequired ? {
+        authRecoveryRequired:true,
+        authRecoveryReason:"The selected integration rejected its saved credential and no valid refresh was available.",
+        authRecoveryProvider:authRecoveryProvider || "github"
+      } : {}),
       leaseUntil:new Date(Date.now() + TASK_LEASE_MS).toISOString()
     });
+    if (authRecoveryRequired) {
+      await finishTask(pool,task,"blocked","The connected platform requires secure reauthorization. I’m starting its private reconnection flow now. After you authorize it, I’ll verify access and resume this saved mission automatically.");
+      return false;
+    }
     return true;
   };
   for (const call of pending) if (!await executeOne(call)) return false;
@@ -1417,10 +1473,10 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
   }
 
   const userRequest = String(text).replace(/^>\s*/,"").trim();
+  const explicitRepository = extractExplicitRepository(userRequest);
   const platformOnlyRequest = /\b(?:platform|integration|cloudflare|supabase|dropbox|netlify|vercel|neon|dns|storage|hosting)\b/i.test(userRequest) &&
     !/\b(?:website|web app|mobile app|application|codebase|repository|repo|source code|feature|bug|script|software project)\b/i.test(userRequest);
   try {
-    if (!platformOnlyRequest) await getGitHubAccessToken(pool,ownerUserId);
     let previousMission = null;
     if (isLikelyDevoraContinuation(userRequest)) {
       const previous = await pool.query(
@@ -1431,12 +1487,14 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         [TASK_KEY_PREFIX + "%",ownerUserId]
       );
       previousMission = previous.rows[0]?.setting_value || null;
+      if (explicitRepository && String(previousMission?.repository || "").toLowerCase() !== explicitRepository.toLowerCase()) previousMission = null;
     }
     const baseMessages = previousMission?.messages?.length
       ? [
           ...previousMission.messages,
           {role:"system",content:"The user's latest message continues the previous DEVORA mission. Continue with the same repository and project workspace unless the user clearly names a different project. Use prior tool results and decisions as context; inspect current files before assuming their contents are unchanged."},
-          {role:"user",content:userRequest}
+          ...(explicitRepository ? [{role:"system",content:"AUTHORITATIVE REPOSITORY SELECTION: The owner explicitly specified " + explicitRepository + " in the latest request. This repository is authoritative for this mission. Never substitute another repository from old conversation history, task summaries, examples, or assumptions. Pass this exact repository to every repository tool."}] : []),
+      {role:"user",content:userRequest}
         ]
       : null;
     const messages = baseMessages || [
@@ -1458,7 +1516,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         "If a check fails, make reasonable fixes and retry. If blocked by missing credentials, unavailable services, ambiguous product requirements, or a potentially destructive action outside the user's project workspace, explain the specific blocker instead of guessing.",
         "Never delete repositories, change permissions, expose secrets, or run arbitrary shell commands. Only delete individual workspace files when the user explicitly requests deletion.",
         "Ask before creating a pull request unless the user explicitly requested one.",
-        "SELF-MAINTENANCE SAFETY: When changing flexisystems2000/Clara itself, inspect the current implementation first, save a checkpoint, keep all changes on a dedicated non-default feature branch, and pass npm test, npm build, or a relevant Node.js syntax check before publication. Never modify the default branch, change Render settings, expose credentials, trigger production deployment, or restart the live bot as part of an autonomous mission. Report the feature branch and checks; deployment remains a separate operator action.",
+        "SELF-MAINTENANCE SAFETY: When changing this WhatsApp bot repository itself, inspect the current implementation first, save a checkpoint, keep all changes on a dedicated non-default feature branch, and pass npm test, npm build, or a relevant Node.js syntax check before publication. Never modify the default branch, change Render settings, expose credentials, trigger production deployment, or restart the live bot as part of an autonomous mission. Report the feature branch and checks; deployment remains a separate operator action.",
         "Continue automatically across execution chunks without asking the user to send a continue command. Do not reveal internal databases, hosting providers, sandbox names, environment variables, credentials, or implementation details in user-facing messages.",
         "Do not ask the user to send a continue command. Continue until the task is complete or a genuine blocker is reached.",
         "Keep tool outputs concise and explain any checks that could not be run."
@@ -1470,6 +1528,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
         change_summary:pendingPublishReview.diffStat,
         expires_at:new Date(Number(pendingPublishReview.expiresAt)).toISOString()
       })}] : []),
+      ...(explicitRepository ? [{role:"system",content:"AUTHORITATIVE REPOSITORY SELECTION: The owner explicitly specified " + explicitRepository + " in the latest request. This repository is authoritative for this mission. Never substitute another repository from old conversation history, task summaries, examples, or assumptions. Pass this exact repository to every repository tool."}] : []),
       {role:"user",content:userRequest}
     ];
 
@@ -1478,6 +1537,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
       ownerUserId,
       jid,
       userRequest,
+      ...(explicitRepository ? {repository:explicitRepository} : {}),
       messages,
       status:"queued",
       retryCount:0,

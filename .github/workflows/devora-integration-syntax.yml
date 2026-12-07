@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - devora/universal-platform-integrations
+      - fix/neon-context-integration-recovery
 jobs:
   syntax:
     runs-on: ubuntu-latest
@@ -15,4 +16,5 @@ jobs:
         run: |
           node --check index.js
           node --check github-agent.js
+          node --check github-integration.js
           node --check platform-integrations.js

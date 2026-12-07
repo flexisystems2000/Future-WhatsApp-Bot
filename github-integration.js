@@ -23,11 +23,73 @@ function decryptToken(payload) {
   return Buffer.concat([decipher.update(Buffer.from(data, "base64")), decipher.final()]).toString("utf8");
 }
 
-export async function getGitHubAccessToken(pool, ownerUserId) {
+function githubAuthError(message) {
+  const error = new Error(message);
+  error.code = "GITHUB_REAUTH_REQUIRED";
+  error.status = 401;
+  return error;
+}
+
+async function recordGitHubAuthEvent(pool, ownerUserId, event, status, detail = "") {
+  const key = "github_auth_audit:" + ownerUserId + ":" + Date.now() + ":" + randomBytes(3).toString("hex");
+  await pool.query(
+    "INSERT INTO bot_settings (setting_key,setting_value) VALUES ($1,$2::jsonb)",
+    [key,JSON.stringify({provider:"github",event,status,detail:String(detail).slice(0,300),createdAt:new Date().toISOString()})]
+  ).catch(() => {});
+}
+
+export async function refreshGitHubAccessToken(pool, ownerUserId, context = {}) {
+  if (!ownerUserId) throw new Error("Your WhatsApp account could not be identified.");
+  const connection = await getConnection(pool, ownerUserId);
+  if (!connection?.encryptedRefreshToken) {
+    await recordGitHubAuthEvent(pool,ownerUserId,"refresh","reauthorization_required","No refresh token is stored for this GitHub OAuth connection.");
+    throw githubAuthError("GitHub rejected the saved access token and this connection has no refresh token. Secure owner reauthorization is required.");
+  }
+  const clientId = process.env.GITHUB_CLIENT_ID;
+  const clientSecret = process.env.GITHUB_CLIENT_SECRET;
+  if (!clientId || !clientSecret) throw new Error("GitHub OAuth client configuration is incomplete; the saved connection was not changed.");
+  let refreshToken;
+  try { refreshToken = decryptToken(connection.encryptedRefreshToken); }
+  catch { throw githubAuthError("The saved GitHub refresh credential cannot be decrypted. Secure owner reauthorization is required."); }
+  const response = await fetch("https://github.com/login/oauth/access_token",{
+    method:"POST",
+    headers:{Accept:"application/json","Content-Type":"application/json","User-Agent":"Alexa AI"},
+    body:JSON.stringify({client_id:clientId,client_secret:clientSecret,grant_type:"refresh_token",refresh_token:refreshToken}),
+    signal:AbortSignal.timeout(20000)
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.access_token) {
+    await recordGitHubAuthEvent(pool,ownerUserId,"refresh","failed","GitHub did not accept the stored refresh credential.");
+    if (data.error === "invalid_grant" || data.error === "bad_verification_code") {
+      throw githubAuthError("GitHub no longer accepts the saved refresh credential. Secure owner reauthorization is required.");
+    }
+    throw new Error("GitHub token renewal failed (HTTP " + response.status + "). The saved credentials were left unchanged.");
+  }
+  const nextConnection = {
+    ...connection,
+    encryptedToken:encryptToken(data.access_token),
+    encryptedRefreshToken:data.refresh_token ? encryptToken(data.refresh_token) : connection.encryptedRefreshToken,
+    expiresAt:data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : null,
+    tokenType:data.token_type || connection.tokenType || "Bearer",
+    refreshedAt:new Date().toISOString()
+  };
+  await pool.query(
+    "UPDATE bot_settings SET setting_value=$1::jsonb,updated_at=NOW() WHERE setting_key=$2",
+    [JSON.stringify(nextConnection),"github_connection:" + ownerUserId]
+  );
+  await recordGitHubAuthEvent(pool,ownerUserId,"refresh","succeeded","GitHub access credentials were renewed securely.");
+  return data.access_token;
+}
+
+export async function getGitHubAccessToken(pool, ownerUserId, context = {}) {
   if (!ownerUserId) throw new Error("Your WhatsApp account could not be identified.");
   const connection = await getConnection(pool, ownerUserId);
   if (!connection?.encryptedToken) throw new Error("Connect GitHub first with .github connect.");
-  return decryptToken(connection.encryptedToken);
+  if (connection.expiresAt && Number(connection.expiresAt) <= Date.now() + 60000) {
+    return refreshGitHubAccessToken(pool,ownerUserId,context);
+  }
+  try { return decryptToken(connection.encryptedToken); }
+  catch { throw githubAuthError("The saved GitHub access credential cannot be decrypted. Secure owner reauthorization is required."); }
 }
 
 function getRedirectUri() {
@@ -90,7 +152,7 @@ async function getConnection(pool, ownerUserId) {
 }
 
 async function sendReply(sock, jid, msg, message) {
-  await sock.sendMessage(jid, { text: message }, { quoted: msg });
+  await sock.sendMessage(jid, { text: message }, msg ? { quoted: msg } : {});
 }
 
 export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUserId }) {
@@ -151,7 +213,7 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
       const reply = [
         "🐙 *CONNECT YOUR GITHUB ACCOUNT*",
         "Tap the button below to securely connect your GitHub account.",
-        "This one-time button expires in 10 minutes."
+        "This one-time button expires in 10 minutes. Any blocked DEVORA mission will resume automatically after verification."
       ].join("\n");
 
       try {
@@ -163,7 +225,7 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
             text: "Connect GitHub",
             url
           }]
-        }, { quoted: msg });
+        }, msg ? { quoted: msg } : {});
         console.log("[GitHub] Native-flow GitHub URL button sent.");
       } catch (buttonError) {
         console.error("[GitHub] Native-flow button failed:", buttonError?.message || buttonError);
@@ -187,21 +249,24 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
         return true;
       }
 
-      const token = decryptToken(connection.encryptedToken);
-      const response = await fetch("https://api.github.com/user/repos?per_page=15&sort=updated&visibility=all", {
+      let token = await getGitHubAccessToken(pool,ownerUserId);
+      const requestRepos = accessToken => fetch("https://api.github.com/user/repos?per_page=15&sort=updated&visibility=all", {
         headers: {
-          Authorization: "Bearer " + token,
+          Authorization: "Bearer " + accessToken,
           Accept: "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
           "User-Agent": "Alexa AI"
-        }
+        },
+        signal:AbortSignal.timeout(20000)
       });
+      let response = await requestRepos(token);
+      if (response.status === 401) {
+        token = await refreshGitHubAccessToken(pool,ownerUserId);
+        response = await requestRepos(token);
+      }
       if (!response.ok) {
-        if (response.status === 401) {
-          await pool.query("DELETE FROM bot_settings WHERE setting_key = $1", ["github_connection:" + ownerUserId]);
-          await sendReply(sock, jid, msg, "Your GitHub authorisation has expired or been revoked. Please connect again with .github connect.");
-          return true;
-        }
+        if (response.status === 401) throw githubAuthError("GitHub rejected the saved access credential. Secure owner reauthorization is required.");
+        if (response.status === 403) throw new Error("GitHub authenticated the account but denied repository access. Check repository access and OAuth permissions.");
         throw new Error("GitHub could not list repositories (HTTP " + response.status + ").");
       }
       const repositories = await response.json();
@@ -281,12 +346,39 @@ export async function handleGitHubCallback({ pool, req, res, sock }) {
       username: profile.login,
       githubUserId: profile.id,
       encryptedToken: encryptToken(tokenData.access_token),
+      encryptedRefreshToken:tokenData.refresh_token ? encryptToken(tokenData.refresh_token) : null,
+      expiresAt:tokenData.expires_in ? Date.now() + Number(tokenData.expires_in) * 1000 : null,
+      tokenType:tokenData.token_type || "Bearer",
+      scopes:String(tokenData.scope || "repo read:user").split(/[ ,]+/).filter(Boolean),
       connectedAt: new Date().toISOString()
     };
     await pool.query(
       "INSERT INTO bot_settings (setting_key, setting_value) VALUES ($1, $2::jsonb) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()",
       ["github_connection:" + stateValue.ownerUserId, JSON.stringify(connection)]
     );
+    await recordGitHubAuthEvent(pool,stateValue.ownerUserId,"oauth_reconnect","succeeded","GitHub account was reauthorized and verified.");
+    const resumed = await pool.query(
+      "UPDATE bot_settings SET setting_value = setting_value || jsonb_build_object(" +
+      "'status','queued','authRecoveryRequired',false,'authRecoveryReason',NULL,'finalAnswer',NULL," +
+      "'finishedAt',NULL,'leaseToken',NULL,'leaseUntil',NULL,'lastError',NULL," +
+      "'notificationStatus','none','availableAt',to_jsonb($2::text)) || jsonb_build_object(" +
+      "'messages',COALESCE(setting_value->'messages','[]'::jsonb) || jsonb_build_array(" +
+      "jsonb_build_object('role','system','content','GitHub has been securely reconnected and the account profile was verified. Resume the saved mission now. Use its explicitly selected repository and continue from saved progress; do not repeat the failed authentication request.'))) " +
+      "WHERE setting_key LIKE 'github_agent_task:%' AND setting_value->>'ownerUserId'=$1 " +
+      "AND setting_value->>'status'='blocked' AND setting_value->>'authRecoveryRequired'='true' " +
+      "AND COALESCE(setting_value->>'authRecoveryProvider','github')='github' RETURNING setting_key",
+      [stateValue.ownerUserId,new Date().toISOString()]
+    );
+    for (const row of resumed.rows) {
+      const taskId=String(row.setting_key).split(":").at(-1);
+      await pool.query(
+        "INSERT INTO bot_settings (setting_key,setting_value) VALUES ($1,$2::jsonb) ON CONFLICT (setting_key) DO NOTHING",
+        ["devora_audit:"+stateValue.ownerUserId+":"+taskId+":github-reconnected",JSON.stringify({
+          tool:"github_auth_recovery",risk:"read",status:"verified_and_resumed",
+          repository:"saved task repository",createdAt:new Date().toISOString()
+        })]
+      );
+    }
 
     if (sock) {
       await sock.sendMessage(stateValue.ownerUserId, {
