@@ -490,18 +490,42 @@ async function runModel(messages) {
 
 export function shouldHandleGitHubIntent(text) {
   const value = String(text || "").trim();
+  if (!value) return false;
   if (/^\.devora(?:\s|$)/i.test(value)) return true;
   if (/^\.github(?:\s|$)/i.test(value)) return /^\.github\s+ask\b/i.test(value);
-  return /\bAPPROVE\s+[a-f0-9-]{8,64}\b/i.test(value) ||
-    /\b(?:build|create|develop|code|program|debug|fix|refactor)\b.{0,70}\b(?:website|web app|application|mobile app|software|program|script|API|backend|frontend|project|codebase)\b/i.test(value) ||
-    /\b(?:website|web app|application|mobile app|software|program|script|API|backend|frontend|project|codebase)\b.{0,70}\b(?:build|create|develop|code|debug|fix|refactor)\b/i.test(value) ||
-    /\bpublish\b.*\b(?:github|repo|repository|changes|workspace)\b/i.test(value) ||
-    /\b(?:github|repo|repository|workspace)\b.*\bpublish\b/i.test(value) ||
-    /\b(?:my|this|the)\s+(?:github\s+)?(?:repo|repository|codebase|file)\b.*\b(?:inspect|check|read|fix|edit|update|change|modify|search|test|build|review|create|download|delete|commit|push|publish)\b/i.test(value) ||
-    /\b(?:github|repository|repo|file)\b.*\b(?:connect|list|inspect|check|read|fix|edit|update|change|modify|search|test|build|review|create|download|delete|commit|push|publish|pull request|workflow)\b/i.test(value) ||
-    /\b(?:create|fix|edit|update|change|modify|inspect|review|search|test|build|download|delete)\s+(?:(?:a|the|my|this|new|private|public)\s+){0,4}(?:github\s+)?(?:repo|repository|codebase|file)\b/i.test(value) ||
-    /\b(?:create|open|submit|make)\s+(?:a\s+)?(?:pull request|pr)\b/i.test(value) ||
-    /\b(?:commit|push)\b.*\b(?:github|repo|repository|branch)\b/i.test(value);
+  if (/\bAPPROVE\s+[a-f0-9-]{8,64}\b/i.test(value)) return true;
+
+  // Keep explanatory questions in the normal assistant unless the user is
+  // explicitly asking for a code change or diagnosis.
+  if (/^(?:how|why|explain|teach me|show me how)\b/i.test(value) &&
+      !/\b(?:fix|debug|edit|update|implement|build it for me|change the code)\b/i.test(value)) return false;
+
+  const action = /\b(?:build|create|develop|make|design|code|program|debug|fix|repair|refactor|update|modify|edit|add|remove|implement|integrate|deploy|host|test|review|inspect|analy[sz]e|check|optimi[sz]e|secure|migrate|convert|upgrade|set\s+up|configure|connect|push|commit|publish|download|clone)\b/i;
+  const target = /\b(?:website|web\s*app|application|mobile\s*app|android\s*app|ios\s*app|software|program|script|API|backend|frontend|dashboard|database|server|bot|plugin|feature|function|component|page|UI|interface|project|codebase|repository|repo|GitHub|file|code|bug|error|test|deployment|hosting|pull\s*request|workflow|\.(?:js|jsx|ts|tsx|py|php|html|css|json|sql))\b/i;
+  const directRequest = /\b(?:can you|could you|would you|please|i need you to|i want you to|help me|i need|i want|let's|lets)\b/i;
+  const actionThenTarget = action.test(value) && target.test(value);
+  const naturalRequest = directRequest.test(value) && target.test(value) &&
+    /\b(?:make|build|create|develop|fix|debug|change|edit|update|add|remove|implement|integrate|deploy|review|inspect|check|configure|set\s+up)\b/i.test(value);
+  const codeProblem = /\b(?:this|my|the)\s+(?:code|app|website|site|project|repo|repository|API|server|bot|file)\b.{0,100}\b(?:doesn't work|does not work|is broken|has an error|has a bug|is failing|needs fixing|is slow|is insecure|isn't working|is not working)\b/i.test(value);
+  const repositoryAction = /\b(?:github|repository|repo|workspace|codebase)\b.{0,90}\b(?:connect|list|inspect|check|read|fix|edit|update|change|modify|search|test|build|review|create|download|delete|commit|push|publish|pull request|workflow)\b/i.test(value);
+  return actionThenTarget || naturalRequest || codeProblem || repositoryAction;
+}
+
+function isLikelyDevoraContinuation(text) {
+  return /^(?:also\s+(?:add|include|make|change|update|fix|remove|use|switch|replace)|now\s+(?:add|include|make|change|update|fix|remove|use|switch|replace)|next\b|make it\b|change it\b|update it\b|fix it\b|add\b|include\b|ensure\b|switch to\b|replace (?:it|that|this)\b|keep (?:it|the|that)\b|continue\b|do that\b|what about\b)/i.test(String(text || "").trim());
+}
+
+export async function shouldRouteToDevora({pool, ownerUserId, text}) {
+  if (shouldHandleGitHubIntent(text)) return true;
+  if (!ownerUserId || !isLikelyDevoraContinuation(text)) return false;
+  const recent = await pool.query(
+    "SELECT 1 FROM bot_settings WHERE setting_key LIKE $1 AND setting_value->>'ownerUserId' = $2 " +
+    "AND setting_value->>'status' IN ('completed','blocked') " +
+    "AND COALESCE(NULLIF(setting_value->>'createdAt','')::timestamptz, NOW()) > NOW() - INTERVAL '24 hours' " +
+    "ORDER BY updated_at DESC LIMIT 1",
+    [TASK_KEY_PREFIX + "%", ownerUserId]
+  );
+  return recent.rowCount > 0;
 }
 
 async function compactTaskHistory(pool, task) {
@@ -879,7 +903,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
   const isSelfChat = ownJids.includes(normalizeJid(jid));
   if (msg?.key?.fromMe && !isSelfChat) return false;
   const approvalMatch = String(text || "").trim().match(/^APPROVE\s+([a-f0-9-]{8,64})$/i);
-  if (!shouldHandleGitHubIntent(text) && !approvalMatch) return false;
+  if (!await shouldRouteToDevora({pool,ownerUserId,text}) && !approvalMatch) return false;
 
   if (jid.endsWith("@g.us")) {
     await sock.sendMessage(jid,{text:"🔒 GitHub development requests are private. Please DM me to work with your GitHub account."},{quoted:msg});
@@ -916,8 +940,8 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
     await sock.sendMessage(jid,{text:[
       "🛠️ DEVORA AI — AUTONOMOUS DEVELOPER",
       "",
-      ".devora ask <task> — Give DEVORA a development task",
-      ".devora status — View recent missions and progress",
+      "Just describe the software task in ordinary language — no command or prefix is required.",
+      ".devora status — View recent missions and progress (optional shortcut)",
       ".github connect — Securely connect your GitHub account",
       ".github status — Check your GitHub connection",
       ".dev help — Open your private development workspace commands",
@@ -943,7 +967,25 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
   try {
     await getGitHubAccessToken(pool,ownerUserId);
     const userRequest = String(text).replace(/^\.(?:github\s+ask|devora\s+ask)\s*/i,"").trim();
-    const messages = [
+    let previousMission = null;
+    if (isLikelyDevoraContinuation(userRequest)) {
+      const previous = await pool.query(
+        "SELECT setting_value FROM bot_settings WHERE setting_key LIKE $1 AND setting_value->>'ownerUserId' = $2 " +
+        "AND setting_value->>'status' IN ('completed','blocked') " +
+        "AND COALESCE(NULLIF(setting_value->>'createdAt','')::timestamptz, NOW()) > NOW() - INTERVAL '24 hours' " +
+        "ORDER BY updated_at DESC LIMIT 1",
+        [TASK_KEY_PREFIX + "%",ownerUserId]
+      );
+      previousMission = previous.rows[0]?.setting_value || null;
+    }
+    const baseMessages = previousMission?.messages?.length
+      ? [
+          ...previousMission.messages,
+          {role:"system",content:"The user's latest message continues the previous DEVORA mission. Continue with the same repository and project workspace unless the user clearly names a different project. Use prior tool results and decisions as context; inspect current files before assuming their contents are unchanged."},
+          {role:"user",content:userRequest}
+        ]
+      : null;
+    const messages = baseMessages || [
       {role:"system",content:[
         "You are DEVORA AI, the autonomous developer agent inside Future WhatsApp Bot. Plan and execute software-development tasks using the available repository tools and the user's isolated development workspace.",
         "Use the available tools for factual repository operations; never pretend a tool ran.",
