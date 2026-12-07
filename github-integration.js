@@ -57,7 +57,7 @@ function renderGitHubPage({ success, title, message, username = "" }) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#080d18">
-  <title>${heading} · Clara</title>
+  <title>${heading} · Alexa AI</title>
   <style>
     *{box-sizing:border-box}body{margin:0;min-height:100vh;padding:24px;display:grid;place-items:center;background:#080d18;color:#e5e7eb;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
     .card{width:min(100%,460px);padding:36px 28px;border:1px solid #263247;border-radius:24px;background:#111a2b;box-shadow:0 24px 80px #0008;text-align:center}
@@ -69,7 +69,7 @@ function renderGitHubPage({ success, title, message, username = "" }) {
 </head>
 <body>
   <main class="card">
-    <div class="brand">Clara</div>
+    <div class="brand">Alexa AI</div>
     <div class="mark" aria-hidden="true">${symbol}</div>
     <h1>${heading}</h1>
     <p>${description}</p>
@@ -158,7 +158,7 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
         // Keep the OAuth URL inside the native button; never print it as message text.
         await sock.sendMessage(jid, {
           text: reply,
-          footer: "Clara",
+          footer: "Alexa AI",
           nativeFlow: [{
             text: "Connect GitHub",
             url
@@ -193,7 +193,7 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
           Authorization: "Bearer " + token,
           Accept: "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
-          "User-Agent": "Clara"
+          "User-Agent": "Alexa AI"
         }
       });
       if (!response.ok) {
@@ -218,7 +218,7 @@ export async function handleGitHubCommand({ pool, sock, msg, text, jid, ownerUse
 
     if (action === "disconnect") {
       await pool.query("DELETE FROM bot_settings WHERE setting_key = $1", ["github_connection:" + ownerUserId]);
-      await sendReply(sock, jid, msg, "🔌 Your GitHub connection has been removed from Clara.");
+      await sendReply(sock, jid, msg, "🔌 Your GitHub connection has been removed from Alexa AI.");
       return true;
     }
 
@@ -258,7 +258,7 @@ export async function handleGitHubCallback({ pool, req, res, sock }) {
 
     const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
       method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "Clara" },
+      headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "Alexa AI" },
       body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code })
     });
     const tokenData = await tokenResponse.json();
@@ -271,7 +271,7 @@ export async function handleGitHubCallback({ pool, req, res, sock }) {
         Authorization: "Bearer " + tokenData.access_token,
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "Clara"
+        "User-Agent": "Alexa AI"
       }
     });
     if (!profileResponse.ok) throw new Error("GitHub could not verify the connected account.");
