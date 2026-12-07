@@ -236,7 +236,7 @@ function hasExplicitDevelopmentAction(prompt) {
 
   // WhatsApp operational requests belong to Alexa's WhatsApp agent, not DEVORA,
   // even when the group/channel happens to be for a software project.
-  if (/\\b(?:whatsapp\\s+(?:group|channel|status|message|poll|quiz)|group\\s+(?:for|with|named|called|poll|event|status|member|participant|invite)|channel\\s+(?:for|with|named|called|quiz|poll|update|question)|contact\\s+card|sticker|message\\s+reaction)\\b/i.test(value)) return false;
+  if (/\b(?:whatsapp\s+(?:group|channel|status|message|poll|quiz)|group\s+(?:for|with|named|called|poll|event|status|member|participant|invite)|channel\s+(?:for|with|named|called|quiz|poll|update|question)|contact\s+card|sticker|message\s+reaction)\b/i.test(value)) return false;
 
   // A request for an explanation or sample is not an instruction to change a project.
   if (/^(?:how|why|what)\s+(?:do|does|did|can|could|would|should|is|are)\s+i\b/.test(value)) return false;
