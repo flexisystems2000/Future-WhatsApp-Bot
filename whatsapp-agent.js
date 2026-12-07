@@ -496,7 +496,7 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       const sample = text || getQuotedText(msg);
       if (!sample) throw new Error("Provide a message or quote one so Alexa can suggest a reaction.");
       const raw = await callAI([
-        { role: "system", content: "Suggest a WhatsApp reaction only if clearly appropriate. Avoid serious, sensitive, private, medical, financial, distressing or emergency content. Return strict JSON only: {\\"react\\":true|false,\\"emoji\\":\\"one emoji or empty\\"}. Message: " + JSON.stringify(sample) },
+        { role: "system", content: "Suggest a WhatsApp reaction only if clearly appropriate. Avoid serious, sensitive, private, medical, financial, distressing or emergency content. Return strict JSON only: {\"react\":true|false,\"emoji\":\"one emoji or empty\"}. Message: " + JSON.stringify(sample) },
         { role: "user", content: "Suggest or decline a reaction. JSON only." }
       ]);
       const result = parseModelJson(raw);
