@@ -687,7 +687,9 @@ export function shouldHandleGitHubIntent(text) {
     /^(?:i need|i want|need|want)\b.{0,90}\b(?:website|web\s*app|application|mobile\s*app|software|dashboard|database|server|bot|API|project|script)\b/i.test(value);
   const codeProblem = /\b(?:this|my|the)\s+(?:code|app|website|site|project|repo|repository|API|server|bot|file)\b.{0,100}\b(?:doesn't work|does not work|is broken|has an error|has a bug|is failing|needs fixing|is slow|is insecure|isn't working|is not working)\b/i.test(value);
   const repositoryAction = /\b(?:github|repository|repo|workspace|codebase)\b.{0,90}\b(?:connect|list|inspect|check|read|fix|edit|update|change|modify|search|test|build|review|create|download|delete|commit|push|publish|pull request|workflow)\b/i.test(value);
-  return actionThenTarget || naturalRequest || codeProblem || repositoryAction;
+  const platformRequest = /\b(?:connect|disconnect|list|show|inspect|read|create|update|delete|deploy|configure)\b/i.test(value) &&
+    /\b(?:platform|integration|cloudflare|supabase|dropbox|netlify|vercel|neon|dns|storage|hosting|deployment)\b/i.test(value);
+  return actionThenTarget || naturalRequest || codeProblem || repositoryAction || platformRequest;
 }
 
 function isLikelyDevoraContinuation(text) {
@@ -1186,9 +1188,11 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
     approvedReviewId = approvalMatch[1].toLowerCase();
   }
 
+  const userRequest = String(text).replace(/^\.(?:github\s+ask|devora\s+ask)\s*/i,"").trim();
+  const platformOnlyRequest = /\b(?:platform|integration|cloudflare|supabase|dropbox|netlify|vercel|neon|dns|storage|hosting)\b/i.test(userRequest) &&
+    !/\b(?:website|web app|mobile app|application|codebase|repository|repo|source code|feature|bug|script|software project)\b/i.test(userRequest);
   try {
-    await getGitHubAccessToken(pool,ownerUserId);
-    const userRequest = String(text).replace(/^\.(?:github\s+ask|devora\s+ask)\s*/i,"").trim();
+    if (!platformOnlyRequest) await getGitHubAccessToken(pool,ownerUserId);
     let previousMission = null;
     if (isLikelyDevoraContinuation(userRequest)) {
       const previous = await pool.query(
