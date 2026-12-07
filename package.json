@@ -15,7 +15,7 @@
     "openai": "^4.28.0",
     "pino": "^9.0.0",
     "pg": "^8.16.3",
-    "@flexisystems/baileys": "github:flexisystems2000/Flexi-Baileys#6c9368d4d4b80f571fbf0d85fbe7b7ba07fb6677",
+    "@flexisystems/baileys": "github:flexisystems2000/Flexi-Baileys#48e3785c7bdd8170c9f7dc89127fb02106a6923f",
     "sharp": "^0.34.5"
   }
 }
