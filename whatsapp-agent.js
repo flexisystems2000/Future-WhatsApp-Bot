@@ -192,7 +192,7 @@ const pendingConfirmations = new Map();
 const HIGH_RISK = new Set(ACTIONS.filter(action => ["high","critical"].includes(action.risk)).map(action => action.id));
 const GROUP_ADMIN_ACTIONS = new Set([
   ...ACTIONS.filter(action => action.category === "group" && !["group_create","group_join_invite","group_invite_info"].includes(action.id)).map(action => action.id),
-  "group_status_publish","group_status_delete",
+  "group_status_publish","group_status_delete","message_delete",
   "moderation_v1_on","moderation_v1_off","moderation_v2_on","moderation_v2_off","moderation_status"
 ]);
 export function isGroupAdminActionAllowed(actionId) { return GROUP_ADMIN_ACTIONS.has(actionId); }
@@ -1115,7 +1115,8 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
     parsed.args.groupJid ||= parsed.args.__quotedKey.remoteJid;
     if (parsed.action === "group_status_delete") parsed.args.messageId ||= parsed.args.__quotedKey.id;
   }
-  if (HIGH_RISK.has(action.id)) {
+  // Adding a participant is intentionally immediate; retain confirmations for removals, demotions and other high-risk actions.
+  if (HIGH_RISK.has(action.id) && action.id !== "group_add_members") {
     pendingConfirmations.set(key, { action: action.id, args: parsed.args, createdAt: Date.now() });
     const confirmationHint = authorizationScope === "group_admin"
       ? "Tag HYDRA again and reply confirm to proceed, or cancel to stop."
