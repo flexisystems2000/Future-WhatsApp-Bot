@@ -271,7 +271,7 @@ export function normalizeAiParticipantNumbers(args = {}) {
   const raw = [
     ...(Array.isArray(args.participants) ? args.participants : []),
     ...(Array.isArray(args.numbers) ? args.numbers : []),
-    args.phone, args.target
+    args.targetJid, args.phone, args.target
   ].filter(value => typeof value === "string" && !value.includes("@"));
   const mappings = Array.isArray(args.normalizedParticipants) ? args.normalizedParticipants : [];
   const rawDigits = new Set(raw.map(value => value.replace(/\D/g, "")).filter(Boolean));
@@ -1269,7 +1269,7 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
     const suppliedValues = [
       ...(Array.isArray(parsed.args.participants) ? parsed.args.participants : []),
       ...(Array.isArray(parsed.args.numbers) ? parsed.args.numbers : []),
-      parsed.args.phone, parsed.args.target
+      parsed.args.targetJid, parsed.args.phone, parsed.args.target
     ].filter(Boolean);
     const unresolvedPhone = suppliedValues.some(value => typeof value === "string" && !value.includes("@") && !normalizedPhoneNumbers.includes(value.replace(/\\D/g, "")));
     if (unresolvedPhone) {
