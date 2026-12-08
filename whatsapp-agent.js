@@ -955,7 +955,6 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
   }
   if (parsed.action === "CHAT") {
     await persistIntentMemory({ recentTurns: [...(Array.isArray(intentMemory.recentTurns) ? intentMemory.recentTurns : []), { user: cleanString(prompt, 700), assistant: "Answered as WhatsApp assistance." }].slice(-8) });
-    await persistIntentMemory({ recentTurns: [...(Array.isArray(intentMemory.recentTurns) ? intentMemory.recentTurns : []), { user: cleanString(prompt, 700), assistant: "Answered as WhatsApp assistance." }].slice(-8) });
     await sendHydraReply({
       sock, jid, msg, callAI, outcome: "chat", operation: "WhatsApp assistance",
       details: {
@@ -969,7 +968,6 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
   if (parsed.action === "CLARIFY") {
     await persistIntentMemory({
       lastClarification: { prompt: cleanString(prompt, 500), question: cleanString(parsed.question, 500) },
-      recentTurns: [...(Array.isArray(intentMemory.recentTurns) ? intentMemory.recentTurns : []), { user: cleanString(prompt, 700), assistant: cleanString(parsed.question, 700) }].slice(-8),
       recentTurns: [...(Array.isArray(intentMemory.recentTurns) ? intentMemory.recentTurns : []), { user: cleanString(prompt, 700), assistant: cleanString(parsed.question, 700) }].slice(-8)
     });
     await sendHydraReply({ sock, jid, msg, callAI, outcome: "clarification", operation: "clarify the WhatsApp request", details: { model_suggested_question: parsed.question || "The request is ambiguous; ask one focused question." } });
