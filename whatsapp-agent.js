@@ -1093,6 +1093,17 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
     if (action.id === "group_status_publish") parsed.args.groupJids = [groupContextJid];
   }
   parsed.args.__quotedKey = getQuotedKey(msg, jid, sock);
+  const participantTargetActions = new Set(["group_add_members","group_remove_members","group_promote_admin","group_demote_admin"]);
+  if (participantTargetActions.has(parsed.action)) {
+    const participantContext = getMessageContextInfo(msg);
+    parsed.args.participants = [...new Set([
+      ...(Array.isArray(parsed.args.participants) ? parsed.args.participants : []),
+      ...(Array.isArray(parsed.args.numbers) ? parsed.args.numbers : []),
+      ...(Array.isArray(msg?.mentionedJid) ? msg.mentionedJid : []),
+      ...(Array.isArray(participantContext.mentionedJid) ? participantContext.mentionedJid : []),
+      parsed.args.__quotedKey?.participant
+    ].filter(Boolean))];
+  }
   const cachedQuotedMessage = parsed.args.__quotedKey ? (recentMessagesById?.get(parsed.args.__quotedKey.id) || null) : null;
   parsed.args.__quotedMessage = cachedQuotedMessage || (parsed.args.__quotedKey && Object.keys(quotedContent).length
     ? { key: parsed.args.__quotedKey, message: quotedContent }
