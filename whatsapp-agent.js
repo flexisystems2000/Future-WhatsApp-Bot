@@ -365,7 +365,7 @@ export async function classifyWhatsAppIntent(prompt, callAI, context = {}) {
     "A Group Event is group_event and must use a native event message, not a text announcement.",
     "Use groupJid/channelJid only when explicitly supplied in the request or available context. Never guess a target group or Channel.",
     groupScope && groupJid ? "The current message is in WhatsApp group " + groupJid + ". For requests referring to this group, use this exact groupJid; do not ask the user to copy it or select another group." : "",
-    context.authorizationScope === "group_admin" ? "The sender is a verified administrator of the current group and has tagged Alexa. Choose ONLY group-scoped actions (group settings, participants, group poll/event, Group Status moderation/publishing/deletion). Never choose Channel, profile, contact, private messaging, or account-wide actions." : "",
+    context.authorizationScope === "group_admin" ? "The sender is a verified administrator of the current group and has tagged DEVORA. Choose ONLY group-scoped actions (group settings, participants, group poll/event, Group Status moderation/publishing/deletion). Never choose Channel, profile, contact, private messaging, or account-wide actions." : "",
     context.authorizationScope === "owner_group" ? "The connected account owner is issuing this request inside the current group. Only execute group-scoped actions in this group; private assistant, developer, memory, Channel, profile, and account-wide requests must be handled in a private chat." : "",
     "For group settings, distinguish who can send messages from who can edit group information. Select the setting that matches the user's intended outcome; if the wording does not establish which setting they mean, ask a focused clarification.",
     "Only the owner may invoke unrestricted assistant and account actions. Verified group administrators may invoke only group-scoped actions explicitly allowed by the executor. Destructive, membership, privacy, and account actions require confirmation by the executor.",
@@ -493,7 +493,7 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
     }
     case "group_leave":
       await sock.groupLeave(groupJid);
-      return "Alexa has left the group.";
+      return "The connected WhatsApp account has left the group.";
     case "group_poll": {
       const question = cleanString(args.question || args.name, 255);
       const options = Array.isArray(args.options) ? args.options.map(x => cleanString(x, 100)).filter(Boolean).slice(0, 12) : [];
@@ -674,7 +674,7 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       return "Forwarded the quoted message.";
     case "message_edit":
       if (!quotedKey || !text) throw new Error("Reply to your own message and provide the replacement text.");
-      if (!quotedKey.fromMe) throw new Error("Alexa can only edit a message sent by this WhatsApp account.");
+      if (!quotedKey.fromMe) throw new Error("This action can only edit a message sent by the connected WhatsApp account.");
       await sock.sendMessage(quotedKey.remoteJid, { text, edit: quotedKey });
       return "Edited the message.";
     case "message_delete": {
@@ -772,10 +772,10 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
 
     case "smart_reactions_on": case "smart_reactions_off":
       await saveSetting(pool, "whatsapp_smart_reactions:default", { enabled: action === "smart_reactions_on", updatedAt: new Date().toISOString() });
-      return action === "smart_reactions_on" ? "Smart reactions are enabled. Alexa will react only when an emoji adds value; otherwise it will do nothing." : "Smart reactions disabled.";
+      return action === "smart_reactions_on" ? "Smart reactions are enabled. DEVORA will react only when an emoji adds value; otherwise it will do nothing." : "Smart reactions disabled.";
     case "smart_reactions_test": {
       const sample = text || getQuotedText(msg);
-      if (!sample) throw new Error("Provide a message or quote one so Alexa can suggest a reaction.");
+      if (!sample) throw new Error("Provide a message or quote one so DEVORA can suggest a reaction.");
       const raw = await callAI([
         { role: "system", content: "Suggest a WhatsApp reaction only if clearly appropriate. Avoid serious, sensitive, private, medical, financial, distressing or emergency content. Return strict JSON only: {\"react\":true|false,\"emoji\":\"one emoji or empty\"}. Message: " + JSON.stringify(sample) },
         { role: "user", content: "Suggest or decline a reaction. JSON only." }
