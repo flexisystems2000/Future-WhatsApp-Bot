@@ -517,3 +517,27 @@ test("does not let participant operation result objects get treated as unconditi
   assert.match(source, /outcome: operationOutcome/);
   assert.doesNotMatch(source, /outcome: "success", operation: action\.id, details: \{ verified_result: result \}/);
 });
+
+
+test("does not treat a missing Baileys add status as success unless fresh group metadata confirms membership", async () => {
+  let metadataCalls = 0;
+  const sock = {
+    groupParticipantsUpdate: async () => [{ jid: "2349012711764@s.whatsapp.net" }],
+    groupMetadata: async () => {
+      metadataCalls++;
+      return { participants: [] };
+    }
+  };
+  const result = await performParticipantOperation({
+    sock,
+    groupJid: "120363000000000000@g.us",
+    args: { participants: ["09012711764"] },
+    msg: {},
+    operation: "add",
+    metadata: { participants: [] }
+  });
+  assert.equal(metadataCalls, 1);
+  assert.equal(result.succeeded, 0);
+  assert.equal(result.failed, 1);
+  assert.match(result.details.join(" "), /no success status/i);
+});
