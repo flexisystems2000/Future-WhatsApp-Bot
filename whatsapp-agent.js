@@ -267,6 +267,20 @@ function normalizeParticipantJid(value) {
   return jid ? jid.replace(/:[0-9]+@/, "@") : "";
 }
 
+export function extractExplicitPhoneNumbers(text = "") {
+  const source = String(text || "").slice(0, 4000);
+  const found = [];
+  // Ignore JIDs and other identifiers; only capture standalone phone-like text.
+  const pattern = /(?<![\\w@])(?:\\+?\\d[\\d\\s().-]{6,}\\d)(?![\\w@])/g;
+  for (const match of source.matchAll(pattern)) {
+    const value = match[0].trim().replace(/\\s+/g, " ");
+    const digits = value.replace(/\\D/g, "");
+    if (digits.length < 8 || digits.length > 15) continue;
+    if (!found.some(item => item.replace(/\\D/g, "") === digits)) found.push(value);
+  }
+  return found;
+}
+
 export function normalizeAiParticipantNumbers(args = {}) {
   const raw = [
     ...(Array.isArray(args.participants) ? args.participants : []),
@@ -1264,6 +1278,21 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
   parsed.args.__quotedKey = getQuotedKey(msg, jid, sock);
   const participantTargetActions = new Set(["group_add_members","group_remove_members","group_promote_admin","group_demote_admin"]);
   if (participantTargetActions.has(parsed.action)) {
+    // Do not depend on the model echoing a phone number back in tool arguments.
+    // Recover explicit numbers from the actual incoming message before normalization.
+    const extractedPhones = extractExplicitPhoneNumbers(prompt);
+    const existingParticipants = Array.isArray(parsed.args.participants) ? parsed.args.participants : [];
+    parsed.args.participants = [...new Set([...existingParticipants, ...extractedPhones])];
+    const existingMappings = Array.isArray(parsed.args.normalizedParticipants) ? parsed.args.normalizedParticipants : [];
+    for (const phone of extractedPhones) {
+      const trimmed = phone.trim();
+      if (!trimmed.startsWith("+")) continue;
+      const digits = trimmed.replace(/\\D/g, "");
+      if (digits.length >= 8 && digits.length <= 15 && !existingMappings.some(item => String(item?.input || "").replace(/\\D/g, "") === digits)) {
+        existingMappings.push({ input: trimmed, e164: "+" + digits, country: "explicit international calling code" });
+      }
+    }
+    parsed.args.normalizedParticipants = existingMappings;
     const participantContext = getMessageContextInfo(msg);
     const normalizedPhoneNumbers = normalizeAiParticipantNumbers(parsed.args);
     const suppliedValues = [
