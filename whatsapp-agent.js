@@ -269,7 +269,7 @@ async function getSetting(pool, key, fallback = null) {
   return result.rows[0]?.setting_value ?? fallback;
 }
 function normalizeParticipantIdentity(value) {
-  return String(value || "").trim().toLowerCase().replace(/:\\d+(?=@)/, "").split("@")[0].replace(/[^a-z0-9]/g, "");
+  return String(value || "").trim().toLowerCase().replace(/:\d+(?=@)/, "").split("@")[0].replace(/[^a-z0-9]/g, "");
 }
 
 export function isBotGroupAdmin(sock, metadata) {
