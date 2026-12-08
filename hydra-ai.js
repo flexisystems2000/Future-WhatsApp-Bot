@@ -9,7 +9,7 @@ const gemini = HYDRA_GEMINI_API_KEY ? new GoogleGenAI({ apiKey: HYDRA_GEMINI_API
 // HYDRA's optional fallback has its own credentials and model. It never consumes DEVORA's Groq key pool.
 const hydraGroqKeys = (process.env.HYDRA_GROQ_API_KEYS || process.env.HYDRA_GROQ_API_KEY || "")
   .split(",").map(key => key.trim()).filter(Boolean);
-const HYDRA_GROQ_MODEL = process.env.HYDRA_GROQ_MODEL || "openai/gpt-oss-120b";
+const HYDRA_GROQ_MODEL = process.env.HYDRA_GROQ_MODEL || "openai/gpt-oss-20b";
 let currentHydraGroqKeyIndex = 0;
 
 function isRetryableProviderError(error) {
