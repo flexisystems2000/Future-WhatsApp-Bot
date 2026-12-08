@@ -192,7 +192,7 @@ function getConnectedBotNumbers(sock) {
     .filter(Boolean);
 }
 
-// Detect mentions using WhatsApp metadata and @alexa keyword.
+// Detect mentions using WhatsApp metadata and the legacy @alexa or current @hydra keyword.
 function isBotMentioned(sock, msg, text = "") {
   const message = msg.message || {};
 
