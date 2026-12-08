@@ -349,7 +349,7 @@ export async function resolveParticipantPhoneNumbersWithAI(phoneNumbers, callAI)
         "For an explicit international number, identify the country represented by its calling code.",
         "If a number genuinely matches multiple plausible countries or lacks enough information, do not guess: return a concise clarification question written naturally by you.",
         "Return the exact supplied input string in each mapping. Never invent or silently drop a number."
-      ].join("\\n")
+      ].join("\n")
     },
     { role: "user", content: JSON.stringify({ phoneNumbers: inputs }) }
   ], { tools: [tool], tool_choice: "required", maxTokens: 500 });
