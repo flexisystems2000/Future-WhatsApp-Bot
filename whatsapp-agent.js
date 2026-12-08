@@ -312,7 +312,7 @@ export async function classifyWhatsAppIntent(prompt, callAI, context = {}) {
     groupScope && groupJid ? "The current message is in WhatsApp group " + groupJid + ". For requests referring to this group, use this exact groupJid; do not ask the user to copy it or select another group." : "",
     context.authorizationScope === "group_admin" ? "The sender is a verified administrator of the current group and has tagged Alexa. Choose ONLY group-scoped actions (group settings, participants, group poll/event, Group Status moderation/publishing/deletion). Never choose Channel, profile, contact, private messaging, or account-wide actions." : "",
     context.authorizationScope === "owner_group" ? "The connected account owner is issuing this request inside the current group. Only execute group-scoped actions in this group; private assistant, developer, memory, Channel, profile, and account-wide requests must be handled in a private chat." : "",
-    "If the user says only open the group, ask whether they mean allowing all members to send messages or allowing everyone to edit group information when context does not resolve it.",
+    "In a group chat, interpret the exact request open the group or open this group as allowing all members to send messages (group_announcement_off). Interpret open group info as allowing all members to edit group information (group_info_open).",
     "Only the owner may invoke unrestricted assistant and account actions. Verified group administrators may invoke only group-scoped actions explicitly allowed by the executor. Destructive, membership, privacy, and account actions require confirmation by the executor.",
     "Registry:\n" + catalogue
   ].join("\n");
