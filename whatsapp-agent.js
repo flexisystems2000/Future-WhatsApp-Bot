@@ -568,7 +568,22 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
         socketReadyState
       }));
       try {
-        result = await sock.groupParticipantsUpdate(groupJid, [target], operation);
+        // Some Baileys builds get 400 for an add addressed by bare LID.
+        // Retry that case once with the same person's phone-number JID.
+        const phoneJid = operation === "add" && target.endsWith("@lid")
+          ? (await resolveParticipantIdentityJids(sock, target)).find(value => value.endsWith("@s.whatsapp.net"))
+          : "";
+        try {
+          result = await sock.groupParticipantsUpdate(groupJid, [target], operation);
+          if (phoneJid && resultStatus(result) === "400") result = null;
+        } catch (error) {
+          if (!phoneJid || (errorStatus(error) !== "400" && Number(error?.data) !== 400)) throw error;
+          result = null;
+        }
+        if (result === null) {
+          console.warn("[HYDRA][ParticipantOperation] LID add returned 400; retrying with phone-number addressing.");
+          result = await sock.groupParticipantsUpdate(groupJid, [phoneJid], operation);
+        }
         status = resultStatus(result);
         console.info("[HYDRA][ParticipantOperation] Native WhatsApp response:", JSON.stringify({
           operation,
