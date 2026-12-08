@@ -72,7 +72,9 @@ function loadProviders() {
   try { raw = JSON.parse(process.env.DEVORA_PLATFORM_PROVIDERS_JSON || "[]"); }
   catch { throw new Error("DEVORA_PLATFORM_PROVIDERS_JSON must contain valid JSON."); }
   if (!Array.isArray(raw)) throw new Error("DEVORA_PLATFORM_PROVIDERS_JSON must be a JSON array.");
-  if (!raw.length) raw = defaultProductivityProviders();
+  const defaults = defaultProductivityProviders();
+  const configuredIds = new Set(raw.map(item => String(item?.id || "").toLowerCase()));
+  raw = [...defaults.filter(item => !configuredIds.has(item.id)), ...raw];
   const seen = new Set();
   return raw.map(item => {
     const id = providerId(item?.id);
@@ -271,7 +273,7 @@ export async function handlePendingPlatformToken({pool,sock,msg,text,jid,ownerUs
     if (!provider || provider.authType !== "bearer") throw new Error("That connector is no longer available.");
     if (token.length < 8 || token.length > 8000 || /\s/.test(token)) throw new Error("That doesn't look like a valid access token. Start the connection again and send only the token.");
     await validateAndSaveBearerToken(pool,ownerUserId,provider,token);
-    await reply(sock,jid,msg,"✅ " + provider.name + " connected successfully. The access token was validated and encrypted before storage. DEVORA can now use its registered actions.");
+    await reply(sock,jid,msg,"✅ " + provider.name + " connected successfully. The access token was validated and encrypted before storage. JASPER and DEVORA can now use its registered actions.");
   } catch (error) {
     console.warn("[Integrations] Token connection failed:",error?.message || error);
     await reply(sock,jid,msg,"❌ I couldn't connect that platform: " + String(error?.message || error).slice(0,260));
@@ -320,7 +322,7 @@ export async function handleIntegrationsCommand({ pool, sock, msg, text, jid, ow
     if (action === "help" || action === "list") {
       const lines = providers.map(p => p.id + " — " + p.name + " (" + p.authType + ")");
       await reply(sock, jid, msg, [
-        "🔌 DEVORA PLATFORM INTEGRATIONS",
+        "🔌 JASPER / DEVORA PLATFORM INTEGRATIONS",
         "",
         lines.length ? lines.join("\n") : "No custom providers are configured yet.",
         "",
@@ -426,7 +428,7 @@ export async function handlePlatformCallback({ pool, req, res, sock }) {
     });
     await recordPlatformAuthEvent(pool,stateData.ownerUserId,provider,"oauth_reconnect","succeeded","OAuth authorization completed and credentials were encrypted.");
     const resumedTasks=await resumeBlockedPlatformTasks(pool,stateData.ownerUserId,provider.id);
-    if (sock) await sock.sendMessage(stateData.ownerUserId,{text:"✅ " + provider.name + " is now connected to DEVORA." + (resumedTasks ? "\n\nI verified the connection and resumed " + resumedTasks + " saved mission(s)." : "")}).catch(() => {});
+    if (sock) await sock.sendMessage(stateData.ownerUserId,{text:"✅ " + provider.name + " is now connected to JASPER and DEVORA." + (resumedTasks ? "\n\nI verified the connection and resumed " + resumedTasks + " saved mission(s)." : "")}).catch(() => {});
     return res.status(200).send('<!doctype html><html><meta name="viewport" content="width=device-width"><title>Connected</title><body style="font-family:system-ui;background:#0b1220;color:#e5e7eb;padding:48px;text-align:center"><h1>✓ ' + provider.name.replace(/[&<>"]/g,"") + ' connected</h1><p>You can return to WhatsApp.</p></body></html>');
   } catch (error) {
     console.error("[Integrations] OAuth callback failed:",error?.message || error);
