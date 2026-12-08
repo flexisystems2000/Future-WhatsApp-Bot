@@ -253,3 +253,5 @@ Native WhatsApp behavior is preferred: Channel Questions use the native free-for
 High-impact actions—including removing participants, leaving groups, deleting messages or Channels, blocking contacts, changing ownership, and enabling moderation—require a separate `> confirm` response. Use `> cancel` to cancel a pending operation. Confirmation expires after five minutes.
 
 All 91 WhatsApp capabilities remain owner-only. Messages from other users cannot invoke this agent.
+
+### Checking if I have push access
