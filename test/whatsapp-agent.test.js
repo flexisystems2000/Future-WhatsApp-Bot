@@ -346,7 +346,8 @@ test("reports per-person participant results and sends invite fallback for priva
   };
   const result = await performParticipantOperation({
     sock,
-    groupJid: "120363000000000000@g.us",    args: { participants: ["2348011111111", "2348022222222"] },
+    groupJid: "120363000000000000@g.us",
+    args: { participants: ["2348011111111", "2348022222222"] },
     msg: {},
     operation: "add",
     metadata: { participants: [
