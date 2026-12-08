@@ -279,6 +279,19 @@ async function resolveParticipantTargets(sock, groupJid, args = {}, msg = {}, me
     quoted?.participant,
     info.participantAlt
   ].filter(Boolean);
+  // Match JARVIS's proven explicit-phone path: strip non-digits and
+  // construct the standard WhatsApp PN JID directly. Do not require a
+  // metadata lookup or LID resolution for a plain phone-number request.
+  const directPhoneTargets = [...new Set(rawCandidates
+    .filter(value => typeof value === "string" && !value.includes("@"))
+    .map(value => value.replace(/\D/g, ""))
+    .filter(value => value.length >= 7 && value.length <= 15)
+    .map(value => value + "@s.whatsapp.net"))];
+  const hasNonPhoneCandidate = rawCandidates.some(value =>
+    typeof value !== "string" || value.includes("@")
+  );
+  if (directPhoneTargets.length && !hasNonPhoneCandidate) return directPhoneTargets;
+
   const unique = [...new Set(rawCandidates.map(normalizeParticipantJid).filter(Boolean))];
   if (!unique.length) throw new Error("I couldn't identify the person. Mention them, reply to their message, or provide their full WhatsApp number.");
 
@@ -385,30 +398,9 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
 
   for (const target of targets) {
     try {
-      // Match the standard Baileys flow: validate a phone identity when the
-      // socket exposes onWhatsApp, then use groupParticipantsUpdate for the
-      // actual group operation. A failed lookup is diagnostic, not a guess.
-      if (operation === "add" && typeof sock.onWhatsApp === "function" && target.endsWith("@s.whatsapp.net")) {
-        try {
-          const lookup = await sock.onWhatsApp(target.split("@")[0]);
-          const identity = Array.isArray(lookup) ? lookup[0] : lookup;
-          if (identity && identity.exists === false) {
-            outcomes.failed++;
-            outcomes.details.push("WhatsApp account lookup says the supplied number is not registered on WhatsApp.");
-            console.warn("[HYDRA][ParticipantAdd] Preflight lookup says target is not registered:", JSON.stringify({
-              group: String(groupJid || "").slice(0, 80),
-              target: maskParticipantTarget(target),
-              lookup: sanitizeParticipantDiagnostic(identity)
-            }));
-            continue;
-          }
-        } catch (lookupError) {
-          console.warn("[HYDRA][ParticipantAdd] onWhatsApp preflight unavailable; continuing with native add:", JSON.stringify({
-            target: maskParticipantTarget(target),
-            error: participantErrorInfo(lookupError)
-          }));
-        }
-      }
+      // Follow JARVIS's direct participant-add path: no onWhatsApp
+      // preflight; execute the native groupParticipantsUpdate request.
+
 
       let result;
       let status;
