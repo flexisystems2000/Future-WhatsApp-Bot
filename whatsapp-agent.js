@@ -268,11 +268,26 @@ async function getSetting(pool, key, fallback = null) {
   const result = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key = $1", [key]);
   return result.rows[0]?.setting_value ?? fallback;
 }
+function normalizeParticipantIdentity(value) {
+  return String(value || "").trim().toLowerCase().replace(/:\d+(?=@)/, "").split("@")[0].replace(/[^a-z0-9]/g, "");
+}
+
+export function isBotGroupAdmin(sock, metadata) {
+  const own = new Set([sock?.user?.id, sock?.user?.lid].map(normalizeParticipantIdentity).filter(Boolean));
+  if (!own.size) return false;
+  const bot = (metadata?.participants || []).find(participant =>
+    [participant.id, participant.jid, participant.lid]
+      .map(normalizeParticipantIdentity)
+      .some(identity => identity && own.has(identity))
+  );
+  return Boolean(bot && ["admin", "superadmin"].includes(bot.admin));
+}
+
 async function ensureBotGroupAdmin(sock, groupJid) {
   const metadata = await sock.groupMetadata(groupJid);
-  const own = [sock.user?.id, sock.user?.lid].filter(Boolean).map(value => String(value).split(":")[0]);
-  const bot = (metadata.participants || []).find(participant => own.includes(String(participant.id || participant.jid || "").split(":")[0]));
-  if (!bot || !["admin", "superadmin"].includes(bot.admin)) throw new Error("Alexa must be a group admin to perform that operation.");
+  if (!isBotGroupAdmin(sock, metadata)) {
+    throw new Error("Alexa's connected WhatsApp account must itself be a group admin. Your personal admin role does not give Alexa admin permissions.");
+  }
   return metadata;
 }
 function makeVCard(args) {
@@ -295,9 +310,20 @@ export function listWhatsAppCapabilities() {
 }
 
 export async function classifyWhatsAppIntent(prompt, callAI, context = {}) {
-  const catalogue = ACTIONS.map(action => action.id + ": " + action.description + "; args: " + (ACTION_ARGUMENTS[action.id] || "no arguments")).join("\n");
   const groupJid = cleanString(context.groupJid, 180);
   const groupScope = context.authorizationScope === "group_admin" || context.authorizationScope === "owner_group";
+  const normalizedPrompt = String(prompt || "").trim().toLowerCase().replace(/[.!?]+$/g, "").replace(/\s+/g, " ");
+  if (groupScope && groupJid) {
+    // In WhatsApp group language, "lock the group" conventionally means admin-only messaging.
+    // Handle short follow-ups deterministically so a previous clarification is not lost.
+    if (/^(?:lock (?:the )?group|lock (?:the )?group to admin(?:s)? only|lock (?:the )?group to only admins? can message|admin[- ]only|admins only|only admins? can message|only admins? should be able to message|restrict (?:group )?messages to admins?|make (?:the )?group admin[- ]only|close (?:the )?group)$/.test(normalizedPrompt)) {
+      return { action: "group_announcement_on", args: { groupJid } };
+    }
+    if (/^(?:lock (?:the )?group info|restrict (?:group )?info|only admins? can edit (?:the )?group info)$/.test(normalizedPrompt)) {
+      return { action: "group_info_restrict", args: { groupJid } };
+    }
+  }
+  const catalogue = ACTIONS.map(action => action.id + ": " + action.description + "; args: " + (ACTION_ARGUMENTS[action.id] || "no arguments")).join("\n");
   const system = [
     "You are Alexa AI's WhatsApp operations intent classifier.",
     "Choose only one exact action id from the registry below, or choose CHAT if the owner is not asking Alexa to perform a WhatsApp operation.",

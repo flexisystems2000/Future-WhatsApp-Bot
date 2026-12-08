@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { listWhatsAppCapabilities, classifyWhatsAppIntent, isGroupAdminActionAllowed } from "../whatsapp-agent.js";
+import { listWhatsAppCapabilities, classifyWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin } from "../whatsapp-agent.js";
 
 test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
   const capabilities = listWhatsAppCapabilities();
@@ -104,4 +104,31 @@ test("includes current group context and verified-admin scope in intent classifi
   assert.equal(result.action, "group_announcement_off");
   assert.match(sent[0].content, /verified administrator of the current group/);
   assert.match(sent[0].content, /120363000000000000@g.us/);
+});
+
+
+test("maps ordinary group lock requests and admin-only follow-ups to admin-only messaging", async () => {
+  for (const prompt of ["lock the group", "admin-only", "lock the group to admin only", "lock the group to only admin can message", "close the group"]) {
+    const result = await classifyWhatsAppIntent(prompt, async () => {
+      throw new Error("The deterministic group-lock route should not call the AI classifier for: " + prompt);
+    }, { groupJid: "120363000000000000@g.us", authorizationScope: "owner_group" });
+    assert.equal(result.action, "group_announcement_on", prompt);
+    assert.equal(result.args.groupJid, "120363000000000000@g.us");
+  }
+});
+
+test("matches the connected bot account through either phone JID or LID participant identity", () => {
+  const sock = { user: { id: "2348012345678:4@s.whatsapp.net", lid: "123456789012345@lid" } };
+  assert.equal(isBotGroupAdmin(sock, { participants: [
+    { id: "123456789012345@lid", admin: "admin" }
+  ] }), true);
+  assert.equal(isBotGroupAdmin(sock, { participants: [
+    { id: "2348012345678@s.whatsapp.net", admin: "superadmin" }
+  ] }), true);
+  assert.equal(isBotGroupAdmin(sock, { participants: [
+    { id: "2348012345678@s.whatsapp.net", admin: null }
+  ] }), false);
+  assert.equal(isBotGroupAdmin(sock, { participants: [
+    { id: "2348099999999@s.whatsapp.net", admin: "admin" }
+  ] }), false);
 });
