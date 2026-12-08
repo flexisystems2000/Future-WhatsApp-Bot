@@ -34,7 +34,8 @@ async function hydraGroqFallback(messages, options) {
         temperature: options.temperature ?? 0,
         max_tokens: options.maxTokens ?? 450,
         ...(Array.isArray(options.tools) && options.tools.length
-          ? { tools: options.tools, tool_choice: options.tool_choice || "auto" } : {})
+          ? { tools: options.tools, tool_choice: options.tool_choice || "auto" } : {}),
+        ...(options.response_format ? { response_format: options.response_format } : {})
       });
       currentHydraGroqKeyIndex = (index + 1) % hydraGroqKeys.length;
       console.log("[HYDRA] WhatsApp request completed through HYDRA primary Groq model (" + HYDRA_GROQ_MODEL + ").");
