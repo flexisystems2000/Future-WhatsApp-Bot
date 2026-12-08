@@ -177,8 +177,10 @@ export async function handleJasperRequest({pool,sock,msg,text,jid,ownerUserId,do
         const safeName = String(media.fileName || "whatsapp-file").split(/[\\\\/]/).pop().replace(/[^a-zA-Z0-9._-]/g,"_").slice(0,120) || "whatsapp-file";
         args.body = args.body && typeof args.body === "object" ? args.body : {};
         args.body.contentBase64 = media.buffer.toString("base64");
-        args.body.mimeType = String(media.mimeType || "application/octet-stream").slice(0,120);
-        if (args.action === "drive_upload_text") args.body.name = safeName;
+        if (args.action === "drive_upload_text") {
+          args.body.name = safeName;
+          args.body.mimeType = String(media.mimeType || "application/octet-stream").slice(0,120);
+        }
         if (args.action === "dropbox_upload_text") args.body.path = "/" + safeName;
       }
       if (isSensitiveAction(args)) {
