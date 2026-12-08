@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { listHydraWhatsAppCapabilities, classifyHydraWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateHydraReply, resolveContextualGroupFollowUp, resolveParticipantTargets } from "../whatsapp-agent.js";
+import { listHydraWhatsAppCapabilities, classifyHydraWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateHydraReply, resolveContextualGroupFollowUp, resolveParticipantTargets, performParticipantOperation } from "../whatsapp-agent.js";
 
 test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
   const capabilities = listHydraWhatsAppCapabilities();
@@ -304,4 +304,57 @@ test("asks for a target instead of inventing one when no participant is identifi
     resolveParticipantTargets({ groupMetadata: async () => ({ participants: [] }) }, "120363000000000000@g.us", {}, {}),
     /Mention them, reply to their message, or provide their full WhatsApp number/i
   );
+});
+
+
+test("reports per-person participant results and sends invite fallback for privacy-restricted additions", async () => {
+  const sent = [];
+  const sock = {
+    groupParticipantsUpdate: async (_group, [jid], operation) => {
+      assert.equal(operation, "add");
+      return [{ jid, status: jid.startsWith("234801") ? "200" : "403" }];
+    },
+    groupInviteCode: async () => "freshInviteCode",
+    sendMessage: async (jid, payload) => sent.push({ jid, payload })
+  };
+  const result = await performParticipantOperation({
+    sock,
+    groupJid: "120363000000000000@g.us",
+    args: { participants: ["2348011111111", "2348022222222"] },
+    msg: {},
+    operation: "add",
+    metadata: { participants: [
+      { id: "2348011111111@s.whatsapp.net" },
+      { id: "2348022222222@s.whatsapp.net" }
+    ] }
+  });
+  assert.equal(result.total, 2);
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.invited, 1);
+  assert.equal(result.failed, 0);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].payload.text, /https:\/\/chat\.whatsapp\.com\/freshInviteCode/);
+});
+
+test("does not report a failed removal as successful", async () => {
+  const sock = {
+    groupParticipantsUpdate: async (_group, [jid], operation) => {
+      assert.equal(operation, "remove");
+      return [{ jid, status: jid.startsWith("234803") ? "200" : "403" }];
+    }
+  };
+  const result = await performParticipantOperation({
+    sock,
+    groupJid: "120363000000000000@g.us",
+    args: { participants: ["2348033333333", "2348044444444"] },
+    msg: {},
+    operation: "remove",
+    metadata: { participants: [
+      { id: "2348033333333@s.whatsapp.net" },
+      { id: "2348044444444@s.whatsapp.net" }
+    ] }
+  });
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.failed, 1);
+  assert.equal(result.invited, 0);
 });
