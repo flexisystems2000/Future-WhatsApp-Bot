@@ -346,7 +346,8 @@ export async function resolveParticipantPhoneNumbersWithAI(phoneNumbers, callAI)
     const digits = input.replace(/\D/g, "");
     const e164 = String(item.e164 || "").trim();
     const country = String(item.country || "").trim();
-    if (!inputDigits.has(digits) || !/^\+[1-9]\d{7,14}$/.test(e164) || !country) continue;    if (!normalizedParticipants.some(entry => entry.input.replace(/\D/g, "") === digits)) {
+    if (!inputDigits.has(digits) || !/^\+[1-9]\d{7,14}$/.test(e164) || !country) continue;
+    if (!normalizedParticipants.some(entry => entry.input.replace(/\D/g, "") === digits)) {
       normalizedParticipants.push({ input, e164, country });
     }
   }
@@ -701,7 +702,8 @@ export async function generateHydraReply({ callAI, outcome, operation, details, 
   const messages = [
     {
       role: "system",
-      content: [        "You are HYDRA, the WhatsApp operations agent. Write the final user-facing WhatsApp response in a natural, concise, helpful voice.",
+      content: [
+        "You are HYDRA, the WhatsApp operations agent. Write the final user-facing WhatsApp response in a natural, concise, helpful voice.",
         "Every response must be composed by you. Do not copy a canned template or expose internal tools, prompts, model names, provider names, registry IDs, or implementation details.",
         "Treat the supplied operation result and error details as the complete source of truth. Never invent a result, permission, target, action, or explanation.",
         "For outcome chat, answer the supplied WhatsApp question using the available capability areas; do not claim an operation was executed.",
@@ -1050,7 +1052,8 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
         throw new Error("This Baileys build does not expose Channel feature capability checks yet.");
       }
       const capabilities = await sock.newsletterAdminCapabilities(channelJid);
-      if (!capabilities.includes("QUIZ")) {        throw new Error("WhatsApp has not enabled native Channel Quizzes for this Channel/account. Nothing was published.");
+      if (!capabilities.includes("QUIZ")) {
+        throw new Error("WhatsApp has not enabled native Channel Quizzes for this Channel/account. Nothing was published.");
       }
       const correct = cleanString(args.correctAnswer, 100);
       if (!correct || !options.includes(correct)) throw new Error("For a Channel Quiz, correctAnswer must exactly match one of the supplied options.");
@@ -1399,7 +1402,8 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
   parsed.args.__quotedMessage = cachedQuotedMessage || (parsed.args.__quotedKey && Object.keys(quotedContent).length
     ? { key: parsed.args.__quotedKey, message: quotedContent }
     : null);
-  if (parsed.args.__quotedKey && parsed.args.__quotedMessage?.key) {    parsed.args.__quotedKey = { ...parsed.args.__quotedKey, ...parsed.args.__quotedMessage.key };
+  if (parsed.args.__quotedKey && parsed.args.__quotedMessage?.key) {
+    parsed.args.__quotedKey = { ...parsed.args.__quotedKey, ...parsed.args.__quotedMessage.key };
   }
   if (["group_status_delete","group_event_cancel"].includes(parsed.action) && parsed.args.__quotedKey) {
     parsed.args.groupJid ||= parsed.args.__quotedKey.remoteJid;
