@@ -392,7 +392,7 @@ export async function resolveParticipantPhoneNumbersWithAI(phoneNumbers, callAI)
     }
   };
   const response = await callAI(messages, {
-    maxTokens: 500,
+    maxTokens: 2000,
     temperature: 0,
     response_format: phoneResolutionSchema
   });
@@ -1429,7 +1429,16 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
     const existingParticipants = Array.isArray(parsed.args.participants) ? parsed.args.participants : [];
     parsed.args.participants = [...new Set([...existingParticipants, ...extractedPhones])];
     const existingMappings = Array.isArray(parsed.args.normalizedParticipants) ? parsed.args.normalizedParticipants : [];
-    parsed.args.normalizedParticipants = existingMappings;
+    // A number written with "+" already has its country code, so no AI call is needed.
+    // These go first so they take priority over any model mapping.
+    const international = parsed.args.participants
+      .filter(value => typeof value === "string" && /^\\+[1-9][\\d\\s.()-]+$/.test(value.trim()) && !value.includes("(0)"))
+      .map(value => ({ input: value, e164: "+" + value.replace(/\\D/g, ""), country: "international" }));
+    parsed.args.normalizedParticipants = [
+      ...international,
+      ...existingMappings.filter(item => !international.some(entry =>
+        entry.input.replace(/\\D/g, "") === String(item?.input || "").replace(/\\D/g, "")))
+    ];
     let normalizedPhoneNumbers = normalizeAiParticipantNumbers(parsed.args);
     const suppliedValues = [
       ...(Array.isArray(parsed.args.participants) ? parsed.args.participants : []),
