@@ -39,3 +39,20 @@ test("preserves Gemini text responses", () => {
   assert.equal(result.choices[0].message.content, "The group is now admin-only.");
   assert.equal(result.choices[0].finish_reason, "stop");
 });
+
+test("forwards strict JSON schema constraints to Gemini fallback", () => {
+  const schema = {
+    type: "object",
+    properties: { result: { type: "string" } },
+    required: ["result"],
+    additionalProperties: false
+  };
+  const request = toGeminiRequest([{ role: "user", content: "Resolve this number." }], {
+    response_format: {
+      type: "json_schema",
+      json_schema: { name: "phone_resolution", strict: true, schema }
+    }
+  });
+  assert.equal(request.config.responseMimeType, "application/json");
+  assert.deepEqual(request.config.responseJsonSchema, schema);
+});

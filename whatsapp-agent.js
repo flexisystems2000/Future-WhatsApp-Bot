@@ -361,10 +361,40 @@ export async function resolveParticipantPhoneNumbersWithAI(phoneNumbers, callAI)
     { role: "user", content: JSON.stringify({ phoneNumbers: inputs }) }
   ];
 
+  // GPT-OSS 20B supports strict Structured Outputs on Groq. This avoids
+  // Groq's best-effort JSON mode rejecting malformed generations with HTTP 400.
+  const phoneResolutionSchema = {
+    type: "json_schema",
+    json_schema: {
+      name: "phone_number_resolution",
+      strict: true,
+      schema: {
+        type: "object",
+        properties: {
+          normalizedParticipants: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                input: { type: "string" },
+                e164: { type: "string" },
+                country: { type: "string" }
+              },
+              required: ["input", "e164", "country"],
+              additionalProperties: false
+            }
+          },
+          clarification: { type: "string" }
+        },
+        required: ["normalizedParticipants", "clarification"],
+        additionalProperties: false
+      }
+    }
+  };
   const response = await callAI(messages, {
     maxTokens: 500,
     temperature: 0,
-    response_format: { type: "json_object" }
+    response_format: phoneResolutionSchema
   });
   const raw = typeof response === "string" ? response : response?.content;
   const parsed = parseModelJson(raw);

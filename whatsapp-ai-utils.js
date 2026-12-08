@@ -26,10 +26,15 @@ export function toGeminiRequest(messages, options = {}) {
       description: tool.function.description || "",
       parametersJsonSchema: tool.function.parameters || { type: "object", properties: {} }
     }));
+  const jsonSchema = options.response_format?.type === "json_schema"
+    ? options.response_format.json_schema?.schema
+    : null;
   const config = {
     maxOutputTokens: options.maxTokens ?? 450,
     temperature: options.temperature ?? 0,
-    ...(options.response_format?.type === "json_object" ? { responseMimeType: "application/json" } : {})
+    ...(options.response_format?.type === "json_object" || jsonSchema
+      ? { responseMimeType: "application/json" } : {}),
+    ...(jsonSchema ? { responseJsonSchema: jsonSchema } : {})
   };
   if (systemParts.length) config.systemInstruction = { parts: [{ text: systemParts.join("\n\n") }] };
   if (declarations.length) {

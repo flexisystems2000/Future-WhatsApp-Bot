@@ -608,7 +608,13 @@ test("asks the AI to infer country using plain JSON output without forced tool c
   assert.match(captured.messages[0].content, /Return ONLY one valid JSON object/);
   assert.equal(captured.options.tool_choice, undefined);
   assert.equal(captured.options.tools, undefined);
-  assert.deepEqual(captured.options.response_format, { type: "json_object" });
+  assert.equal(captured.options.response_format.type, "json_schema");
+  assert.equal(captured.options.response_format.json_schema.name, "phone_number_resolution");
+  assert.equal(captured.options.response_format.json_schema.strict, true);
+  assert.deepEqual(captured.options.response_format.json_schema.schema.required, [
+    "normalizedParticipants", "clarification"
+  ]);
+  assert.equal(captured.options.response_format.json_schema.schema.additionalProperties, false);
 });
 
 test("uses the AI's own clarification when a participant number is genuinely ambiguous", async () => {
