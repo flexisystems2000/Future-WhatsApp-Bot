@@ -50,7 +50,7 @@ function defaultProductivityProviders() {
         {id:"gmail_create_draft",description:"Create an email draft in Gmail",method:"POST",path:"/gmail/v1/users/me/drafts",bodyKeys:["to","subject","body"],mode:"google_gmail_draft"},
         {id:"gmail_send",description:"Send an email through Gmail",method:"POST",path:"/gmail/v1/users/me/messages/send",bodyKeys:["to","subject","body"],mode:"google_gmail_send"},
         {id:"drive_list_files",description:"Search files in Google Drive",method:"GET",path:"/drive/v3/files",queryKeys:["q","pageSize","orderBy","fields"]},
-        {id:"drive_upload_text",description:"Save text content as a new file in Google Drive",method:"POST",path:"/upload/drive/v3/files",queryKeys:["uploadType"],bodyKeys:["name","mimeType","content","parents"],mode:"google_drive_text",apiHost:"www.googleapis.com"}
+        {id:"drive_upload_text",description:"Save text content as a new file in Google Drive",method:"POST",path:"/upload/drive/v3/files",queryKeys:["uploadType"],bodyKeys:["name","mimeType","content","contentBase64","parents"],mode:"google_drive_text",apiHost:"www.googleapis.com"}
       ]
     },
     {
@@ -61,7 +61,7 @@ function defaultProductivityProviders() {
       scopes:["files.content.read","files.content.write","account_info.read"],
       actions:[
         {id:"dropbox_list_files",description:"List files in a Dropbox folder",method:"POST",path:"/2/files/list_folder",bodyKeys:["path","recursive","limit"]},
-        {id:"dropbox_upload_text",description:"Upload text content as a file to Dropbox",method:"POST",path:"/2/files/upload",bodyKeys:["path","content"],mode:"dropbox_upload",apiHost:"content.dropboxapi.com"}
+        {id:"dropbox_upload_text",description:"Upload text content as a file to Dropbox",method:"POST",path:"/2/files/upload",bodyKeys:["path","content","contentBase64"],mode:"dropbox_upload",apiHost:"content.dropboxapi.com"}
       ]
     }
   ];
@@ -475,7 +475,10 @@ function selectKeys(source, allowedKeys, label) {
   const output = {};
   for (const [key,value] of Object.entries(source)) {
     if (!allowedKeys.includes(key)) throw new Error(label + " contains an unsupported field: " + key);
-    if (typeof value === "string" && value.length > 4000) throw new Error(label + " values are too large.");
+    if (key === "contentBase64" && typeof value === "string") {
+      if (value.length > 14 * 1024 * 1024 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error(label + " file content is invalid or too large.");
+      if (Buffer.from(value,"base64").length > 10 * 1024 * 1024) throw new Error(label + " file content exceeds the 10 MB limit.");
+    } else if (typeof value === "string" && value.length > 4000) throw new Error(label + " values are too large.");
     output[key] = value;
   }
   return output;
@@ -505,7 +508,8 @@ export async function executePlatformAction(pool, ownerUserId, args) {
   const query = selectKeys(args.query || {},action.queryKeys,"Query");
   for (const [key,value] of Object.entries(query)) url.searchParams.set(key,String(value));
   const body = selectKeys(args.body || {},action.bodyKeys,"Body");
-  if (Buffer.byteLength(JSON.stringify(body),"utf8") > 20000) throw new Error("The platform request body is too large.");
+  const measuredBody = {...body}; delete measuredBody.contentBase64;
+  if (Buffer.byteLength(JSON.stringify(measuredBody),"utf8") > 20000) throw new Error("The platform request body is too large.");
   let requestBody = null;
   let contentType = "application/json";
   let extraHeaders = {};
@@ -516,19 +520,24 @@ export async function executePlatformAction(pool, ownerUserId, args) {
     const raw = Buffer.from(mime,"utf8").toString("base64url");
     requestBody = JSON.stringify(action.mode === "google_gmail_draft" ? {message:{raw}} : {raw});
   } else if (action.mode === "google_drive_text") {
-    if (!body.name || typeof body.content !== "string") throw new Error("A file name and text content are required.");
+    if (!body.name || (typeof body.content !== "string" && typeof body.contentBase64 !== "string")) throw new Error("A file name and file content are required.");
     const boundary = "jasper_" + randomBytes(12).toString("hex");
     const metadata = {name:String(body.name).slice(0,180),mimeType:String(body.mimeType || "text/plain").slice(0,120)};
     if (Array.isArray(body.parents)) metadata.parents = body.parents.slice(0,5).map(String);
-    requestBody = "--"+boundary+"\\r\\nContent-Type: application/json; charset=UTF-8\\r\\n\\r\\n"+JSON.stringify(metadata)+"\\r\\n--"+boundary+"\\r\\nContent-Type: "+metadata.mimeType+"; charset=UTF-8\\r\\n\\r\\n"+body.content+"\\r\\n--"+boundary+"--";
+    const fileBytes = typeof body.contentBase64 === "string" ? Buffer.from(body.contentBase64,"base64") : Buffer.from(body.content,"utf8");
+    requestBody = Buffer.concat([
+      Buffer.from("--"+boundary+"\\r\\nContent-Type: application/json; charset=UTF-8\\r\\n\\r\\n"+JSON.stringify(metadata)+"\\r\\n--"+boundary+"\\r\\nContent-Type: "+metadata.mimeType+"\\r\\n\\r\\n"),
+      fileBytes,
+      Buffer.from("\\r\\n--"+boundary+"--")
+    ]);
     contentType = "multipart/related; boundary="+boundary;
     if (!url.searchParams.has("uploadType")) url.searchParams.set("uploadType","multipart");
   } else if (action.mode === "dropbox_upload") {
-    if (!body.path || typeof body.content !== "string") throw new Error("A Dropbox path and text content are required.");
+    if (!body.path || (typeof body.content !== "string" && typeof body.contentBase64 !== "string")) throw new Error("A Dropbox path and file content are required.");
     const filePath = String(body.path);
     if (!filePath.startsWith("/") || filePath.includes("..")) throw new Error("Use a safe absolute Dropbox file path.");
     extraHeaders["Dropbox-API-Arg"] = JSON.stringify({path:filePath,mode:"add",autorename:true,mute:false});
-    requestBody = body.content;
+    requestBody = typeof body.contentBase64 === "string" ? Buffer.from(body.contentBase64,"base64") : Buffer.from(body.content,"utf8");
     contentType = "application/octet-stream";
   } else if (action.method !== "GET" && action.method !== "DELETE") {
     requestBody = JSON.stringify(body);
