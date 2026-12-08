@@ -588,7 +588,7 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
   const channelJid = action.startsWith("channel_") ? requireChannel(args) : "";
   const targetJid = normalizeJid(args.targetJid || args.contactJid || args.phone || args.target);
   const participantActions = new Set(["group_add_members","group_remove_members","group_promote_admin","group_demote_admin","group_join_approve","group_join_reject"]);
-  const participants = participantActions.has(action) ? requireParticipants(args) : [];
+  const participants = participantActions.has(action) && !["group_add_members","group_remove_members","group_promote_admin","group_demote_admin"].includes(action) ? requireParticipants(args) : [];
 
   switch (action) {
     case "group_create": {
