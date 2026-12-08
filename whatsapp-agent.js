@@ -313,14 +313,64 @@ async function resolveParticipantTargets(sock, groupJid, args = {}, msg = {}, me
 async function performParticipantOperation({ sock, groupJid, args, msg, operation, metadata }) {
   const targets = await resolveParticipantTargets(sock, groupJid, args, msg, metadata);
   const outcomes = { succeeded: 0, invited: 0, failed: 0, details: [] };
+  const resultStatus = result => {
+    const entry = Array.isArray(result) ? result[0] : result;
+    return entry?.status === undefined || entry?.status === null ? "" : String(entry.status);
+  };
+  const errorStatus = error => String(error?.output?.statusCode || error?.statusCode || error?.data?.status || "");
+  const isParticipantPresent = async target => {
+    try {
+      const fresh = await sock.groupMetadata(groupJid);
+      return (fresh?.participants || []).some(participant =>
+        [participant?.id, participant?.jid, participant?.lid, participant?.phoneNumber]
+          .map(normalizeParticipantJid).filter(Boolean).includes(target)
+      );
+    } catch {
+      return false;
+    }
+  };
+
   for (const target of targets) {
     try {
-      const result = await sock.groupParticipantsUpdate(groupJid, [target], operation);
-      const entry = Array.isArray(result) ? result[0] : result;
-      const status = entry?.status === undefined || entry?.status === null ? "" : String(entry.status);
+      let result;
+      let status;
+      try {
+        result = await sock.groupParticipantsUpdate(groupJid, [target], operation);
+        status = resultStatus(result);
+      } catch (error) {
+        status = errorStatus(error);
+        if (!(operation === "add" && status === "408")) throw error;
+      }
+
+      // A 408 is a timeout, not a definitive rejection. WhatsApp may have
+      // applied the add before the response timed out, so verify membership
+      // before retrying to avoid duplicate requests.
+      if (operation === "add" && status === "408") {
+        if (await isParticipantPresent(target)) {
+          outcomes.succeeded++;
+          continue;
+        }
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        if (await isParticipantPresent(target)) {
+          outcomes.succeeded++;
+          continue;
+        }
+        try {
+          result = await sock.groupParticipantsUpdate(groupJid, [target], "add");
+          status = resultStatus(result);
+        } catch (error) {
+          status = errorStatus(error);
+          if (!status) throw error;
+        }
+        if (status === "408" && await isParticipantPresent(target)) {
+          outcomes.succeeded++;
+          continue;
+        }
+      }
+
       if (!status || status === "200") {
         outcomes.succeeded++;
-      } else if (operation === "add" && ["401", "403", "409"].includes(status)) {
+      } else if (operation === "add" && ["401", "403"].includes(status)) {
         try {
           const code = await sock.groupInviteCode(groupJid);
           const inviteLink = "https://chat.whatsapp.com/" + code;
@@ -332,7 +382,9 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
         }
       } else {
         outcomes.failed++;
-        outcomes.details.push("WhatsApp returned status " + status + ".");
+        outcomes.details.push(status === "408"
+          ? "WhatsApp timed out twice. I checked the group and could not confirm that the member was added; try again later."
+          : "WhatsApp returned status " + status + ".");
       }
     } catch (error) {
       outcomes.failed++;
