@@ -266,7 +266,7 @@ function getMessageContextInfo(msg) {
 
 function normalizeParticipantJid(value) {
   const jid = normalizeJid(value);
-  return jid ? jid.replace(/:\\d+@/, "@") : "";
+  return jid ? jid.replace(/:[0-9]+@/, "@") : "";
 }
 
 async function resolveParticipantTargets(sock, groupJid, args = {}, msg = {}, metadata = null) {
