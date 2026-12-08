@@ -9,7 +9,7 @@ Set these environment variables in the Render service:
 - `DATABASE_URL` — pooled or standard Neon PostgreSQL connection string for the `neondb` database, using the restricted `future_bot_app` role.
 - `AUTH_ENCRYPTION_KEY` — base64-encoded 32-byte key used to encrypt WhatsApp credentials and Signal keys before they are stored in PostgreSQL.
 - `GROQ_API_KEY` or `GROQ_API_KEYS` — DEVORA's existing Groq reasoning/vision provider credentials.
-- `GROQ_REASONING_MODEL` — DEVORA's existing reasoning model selection (defaults to `openai/gpt-oss-120b`).
+- `GROQ_REASONING_MODEL` — DEVORA's existing reasoning model selection (defaults to `openai/gpt-oss-20b`, separate from DEVORA's `openai/gpt-oss-120b` reasoning model.).
 - `XKIRO_API_KEY` — DEVORA/main-assistant normal conversation provider.
 - HYDRA-specific provider variables are documented below.
 - `PUTER_AUTH_TOKEN`
@@ -41,7 +41,7 @@ HYDRA environment variables:
 
 - `HYDRA_GEMINI_API_KEY` — preferred Gemini key. If unset, the existing `GEMINI_API_KEY` is used for backwards compatibility.
 - `HYDRA_GEMINI_MODEL` — HYDRA's Gemini model. Defaults to `gemini-3.8-flash`; the legacy `GEMINI_WHATSAPP_MODEL` remains supported.
-- `HYDRA_GROQ_API_KEY` or `HYDRA_GROQ_API_KEYS` — optional fallback credentials reserved for HYDRA. These are deliberately not taken from DEVORA's Groq key pool.
+- `HYDRA_GROQ_API_KEY` or `HYDRA_GROQ_API_KEYS` — optional fallback credentials reserved for HYDRA. If unset, HYDRA can use the legacy `GROQ_API_KEY` / `GROQ_API_KEYS` pool for fallback only; its model and key rotation remain separate from DEVORA.
 - `HYDRA_GROQ_MODEL` — optional fallback model; defaults to `openai/gpt-oss-120b`.
 
 ## Current architecture notes
