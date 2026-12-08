@@ -274,17 +274,19 @@ export function normalizeAiParticipantNumbers(args = {}) {
     args.phone, args.target
   ].filter(value => typeof value === "string" && !value.includes("@"));
   const mappings = Array.isArray(args.normalizedParticipants) ? args.normalizedParticipants : [];
-  const rawDigits = new Set(raw.map(value => value.replace(/\\D/g, "")).filter(Boolean));
+  const rawDigits = new Set(raw.map(value => value.replace(/\D/g, "")).filter(Boolean));
   const normalized = [];
   for (const item of mappings) {
     if (!item || typeof item !== "object") continue;
-    const inputDigits = String(item.input || "").replace(/\\D/g, "");
+    const inputDigits = String(item.input || "").replace(/\D/g, "");
     const e164 = String(item.e164 || "").trim();
-    const e164Digits = e164.replace(/\\D/g, "");
+    const e164Digits = e164.replace(/\D/g, "");
     if (!inputDigits || !rawDigits.has(inputDigits)) continue;
-    if (!/^\\+[1-9]\\d{7,14}$/.test(e164) || e164Digits.length < 8 || e164Digits.length > 15) continue;
+    if (!/^\+[1-9]\d{7,14}$/.test(e164) || e164Digits.length < 8 || e164Digits.length > 15) continue;
     if (!String(item.country || "").trim()) continue;
-    if (!normalized.includes(e164Digits)) normalized.push(e164Digits);
+    if (!normalized.some(entry => entry.inputDigits === inputDigits && entry.e164Digits === e164Digits)) {
+      normalized.push({ inputDigits, e164Digits });
+    }
   }
   return normalized;
 }
@@ -1276,7 +1278,7 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
     }
     const existingJids = suppliedValues.filter(value => typeof value === "string" && value.includes("@"));
     parsed.args.participants = [...new Set([
-      ...normalizedPhoneNumbers,
+      ...normalizedPhoneNumbers.map(entry => entry.e164Digits),
       ...existingJids,
       ...(Array.isArray(msg?.mentionedJid) ? msg.mentionedJid : []),
       ...(Array.isArray(participantContext.mentionedJid) ? participantContext.mentionedJid : []),
