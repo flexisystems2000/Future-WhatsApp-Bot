@@ -70,7 +70,7 @@ test("keeps the original identity when no LID mapping is available", async () =>
 
 test("uses the AI-normalized E.164 number for a direct phone add target", async () => {
   const targets = await resolveParticipantTargets(
-    {},
+    { groupMetadata: async () => ({ addressingMode: "pn", participants: [] }) },
     "120363000000000000@g.us",
     {
       participants: ["08131872290"],
