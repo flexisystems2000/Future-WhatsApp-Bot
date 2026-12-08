@@ -64,7 +64,7 @@ export async function handlePendingJasperAction({pool,sock,msg,text,jid,ownerUse
   return true;
 }
 
-export async function handleJasperRequest({pool,sock,msg,text,jid,ownerUserId}) {
+export async function handleJasperRequest({pool,sock,msg,text,jid,ownerUserId,downloadMedia,attachmentAvailable=false}) {
   const input = String(text || "").trim();
   if (!/^(?:jasper\b|\.jasper\b)/i.test(input)) return false;
   if (!ownerUserId) {
@@ -150,7 +150,8 @@ export async function handleJasperRequest({pool,sock,msg,text,jid,ownerUserId}) 
           "Every calendar create/update/delete action requires confirmation before execution. The host will enforce this.",
           "Do not expose credentials, access tokens, OAuth state, or internal provider errors.",
           "Use only the allowlisted action IDs and allowed fields below. Never fabricate API paths or tool names.",
-          "If the user asks to save a WhatsApp attachment, only proceed if a file attachment is available in the current message; otherwise ask them to send it."
+          "If a WhatsApp file attachment is available, use the relevant Google Drive or Dropbox upload action when the user asks to save it. The host securely supplies the file bytes; never ask the model to invent or encode file bytes.",
+          "If the user asks to save a WhatsApp attachment but no attachment is available, ask them to send the file."
         ].join("\n")},
         {role:"user",content:"Available actions (authoritative allowlist):\n"+JSON.stringify(available)+"\n\nUser request: "+prompt}
       ]
@@ -169,6 +170,17 @@ export async function handleJasperRequest({pool,sock,msg,text,jid,ownerUserId}) 
       const registered = available.find(item=>item.provider===args.provider && item.action===args.action);
       if (!registered) throw new Error("That action is not registered.");
       if (registered.requiresExplicitIntent && args.explicit_user_intent !== true) throw new Error("Please clearly confirm that you want this change.");
+      if (["drive_upload_text","dropbox_upload_text"].includes(args.action) && attachmentAvailable && typeof downloadMedia === "function") {
+        const media = await downloadMedia();
+        if (!media?.buffer?.length) throw new Error("I couldn't download the attached WhatsApp file.");
+        if (media.buffer.length > 10 * 1024 * 1024) throw new Error("JASPER supports WhatsApp file uploads up to 10 MB.");
+        const safeName = String(media.fileName || "whatsapp-file").split(/[\\\\/]/).pop().replace(/[^a-zA-Z0-9._-]/g,"_").slice(0,120) || "whatsapp-file";
+        args.body = args.body && typeof args.body === "object" ? args.body : {};
+        args.body.contentBase64 = media.buffer.toString("base64");
+        args.body.mimeType = String(media.mimeType || "application/octet-stream").slice(0,120);
+        if (args.action === "drive_upload_text") args.body.name = safeName;
+        if (args.action === "dropbox_upload_text") args.body.path = "/" + safeName;
+      }
       if (isSensitiveAction(args)) {
         await setPending(pool,ownerUserId,{id:randomUUID(),action:args,createdAt:Date.now()});
         const details = args.body || {};
