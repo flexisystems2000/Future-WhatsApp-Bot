@@ -108,7 +108,7 @@ test("includes current group context and verified-admin scope in intent classifi
 
 
 test("maps ordinary group lock requests and admin-only follow-ups to admin-only messaging", async () => {
-  for (const prompt of ["lock the group", "admin-only", "lock the group to admin only", "lock the group to only admin can message"]) {
+  for (const prompt of ["lock the group", "admin-only", "lock the group to admin only", "lock the group to only admin can message", "close the group"]) {
     const result = await classifyWhatsAppIntent(prompt, async () => {
       throw new Error("The deterministic group-lock route should not call the AI classifier");
     }, { groupJid: "120363000000000000@g.us", authorizationScope: "owner_group" });
