@@ -580,7 +580,7 @@ test("normalizes explicit international participant numbers without relying on m
     participants,
     normalizedParticipants: [{
       input: participants[0],
-      e164: "+" + participants[0].replace(/\\D/g, ""),
+      e164: "+" + participants[0].replace(/\D/g, ""),
       country: "explicit international calling code"
     }]
   };
