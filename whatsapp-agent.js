@@ -1271,7 +1271,7 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
       ...(Array.isArray(parsed.args.numbers) ? parsed.args.numbers : []),
       parsed.args.targetJid, parsed.args.phone, parsed.args.target
     ].filter(Boolean);
-    const unresolvedPhone = suppliedValues.some(value => typeof value === "string" && !value.includes("@") && !normalizedPhoneNumbers.includes(value.replace(/\\D/g, "")));
+    const unresolvedPhone = suppliedValues.some(value => typeof value === "string" && !value.includes("@") && !normalizedPhoneNumbers.some(entry => entry.inputDigits === value.replace(/\D/g, "")));
     if (unresolvedPhone) {
       await sendHydraReply({ sock, jid, msg, callAI, outcome: "clarification", operation: "identify the participant country", details: { model_suggested_question: "Which country is this phone number from? Please include the country name or calling code so I can format it correctly." } });
       return true;
