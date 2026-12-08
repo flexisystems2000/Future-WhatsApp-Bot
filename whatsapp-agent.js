@@ -312,7 +312,7 @@ export function listWhatsAppCapabilities() {
 export async function classifyWhatsAppIntent(prompt, callAI, context = {}) {
   const groupJid = cleanString(context.groupJid, 180);
   const groupScope = context.authorizationScope === "group_admin" || context.authorizationScope === "owner_group";
-  const normalizedPrompt = String(prompt || "").trim().toLowerCase().replace(/[.!?]+$/g, "").replace(/\\s+/g, " ");
+  const normalizedPrompt = String(prompt || "").trim().toLowerCase().replace(/[.!?]+$/g, "").replace(/\s+/g, " ");
   if (groupScope && groupJid) {
     // In WhatsApp group language, "lock the group" conventionally means admin-only messaging.
     // Handle short follow-ups deterministically so a previous clarification is not lost.
@@ -323,7 +323,7 @@ export async function classifyWhatsAppIntent(prompt, callAI, context = {}) {
       return { action: "group_info_restrict", args: { groupJid } };
     }
   }
-  const catalogue = ACTIONS.map(action => action.id + ": " + action.description + "; args: " + (ACTION_ARGUMENTS[action.id] || "no arguments")).join("\\n");
+  const catalogue = ACTIONS.map(action => action.id + ": " + action.description + "; args: " + (ACTION_ARGUMENTS[action.id] || "no arguments")).join("\n");
   const system = [
     "You are Alexa AI's WhatsApp operations intent classifier.",
     "Choose only one exact action id from the registry below, or choose CHAT if the owner is not asking Alexa to perform a WhatsApp operation.",
