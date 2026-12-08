@@ -591,27 +591,28 @@ test("normalizes explicit international participant numbers without relying on m
 });
 
 
-test("asks the AI to infer country and normalize a national participant number without a default country", async () => {
+test("asks the AI to infer country using plain JSON output without forced tool calling", async () => {
   let captured;
   const result = await resolveParticipantPhoneNumbersWithAI(["08131872290"], async (messages, options) => {
     captured = { messages, options };
-    return { tool_calls: [{ function: { name: "resolve_participant_phone_numbers", arguments: JSON.stringify({
+    return JSON.stringify({
       normalizedParticipants: [{ input: "08131872290", e164: "+2348131872290", country: "Nigeria" }],
       clarification: ""
-    }) } }] };
+    });
   });
   assert.equal(result.normalizedParticipants[0].e164, "+2348131872290");
   assert.equal(result.normalizedParticipants[0].country, "Nigeria");
   assert.equal(result.clarification, "");
   assert.match(captured.messages[0].content, /Do not use the bot owner's location, a configured default country/);
-  assert.equal(captured.options.tool_choice, "required");
+  assert.match(captured.messages[0].content, /Return ONLY one valid JSON object/);
+  assert.equal(captured.options.tool_choice, undefined);
+  assert.equal(captured.options.tools, undefined);
 });
 
 test("uses the AI's own clarification when a participant number is genuinely ambiguous", async () => {
-  const result = await resolveParticipantPhoneNumbersWithAI(["020 1234 5678"], async () => ({
-    tool_calls: [{ function: { name: "resolve_participant_phone_numbers", arguments: JSON.stringify({
-      normalizedParticipants: [], clarification: "Could you tell me which country issued this number?"
-    }) } }]
+  const result = await resolveParticipantPhoneNumbersWithAI(["020 1234 5678"], async () => JSON.stringify({
+    normalizedParticipants: [],
+    clarification: "Could you tell me which country issued this number?"
   }));
   assert.equal(result.normalizedParticipants.length, 0);
   assert.equal(result.clarification, "Could you tell me which country issued this number?");
