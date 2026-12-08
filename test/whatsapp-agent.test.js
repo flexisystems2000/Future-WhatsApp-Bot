@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { listWhatsAppCapabilities, classifyWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateWhatsAppAgentReply } from "../whatsapp-agent.js";
+import { listWhatsAppCapabilities, classifyWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateWhatsAppAgentReply, resolveContextualGroupFollowUp } from "../whatsapp-agent.js";
 
 test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
   const capabilities = listWhatsAppCapabilities();
@@ -180,4 +180,42 @@ test("uses DEVORA identity and AI-generated response handling for confirmations,
   assert.match(source, /outcome: "moderation_warning"/);
   assert.match(source, /outcome: "moderation_removal"/);
   assert.doesNotMatch(source, /Tag Alexa again/);
+});
+
+
+test("uses the previous successful admin-only setting to reopen group messaging", () => {
+  const result = resolveContextualGroupFollowUp("open the group back", { lastSuccessfulAction: "group_announcement_on" });
+  assert.deepEqual(result, { action: "group_announcement_off", args: {} });
+});
+
+test("does not confuse reopening group messaging with disabling join approval", async () => {
+  const result = await classifyWhatsAppIntent("open the group back", async () => ({
+    tool_calls: [{ function: { name: "resolve_whatsapp_intent", arguments: JSON.stringify({ action: "group_join_approval_off", args: {} }) } }]
+  }), {
+    groupJid: "120363000000000000@g.us",
+    authorizationScope: "owner_group",
+    conversationMemory: { lastSuccessfulAction: "group_announcement_on" }
+  });
+  assert.equal(result.action, "group_announcement_off");
+  assert.equal(result.args.groupJid, "120363000000000000@g.us");
+  assert.equal(result.contextualFollowUp, true);
+});
+
+test("passes the previous clarification into the next intent decision", async () => {
+  let systemPrompt = "";
+  await classifyWhatsAppIntent("yes restrict them", async messages => {
+    systemPrompt = messages[0].content;
+    return JSON.stringify({ action: "group_announcement_on", args: {} });
+  }, {
+    groupJid: "120363000000000000@g.us",
+    authorizationScope: "owner_group",
+    conversationMemory: { lastClarification: { prompt: "help me lock the group", question: "Do you mean restrict messaging or group information?" } }
+  });
+  assert.match(systemPrompt, /Recent clarification in this same chat/);
+  assert.match(systemPrompt, /restrict messaging or group information/);
+});
+
+test("keeps follow-up context scoped to the exact previous group setting", () => {
+  assert.equal(resolveContextualGroupFollowUp("open the group back", { lastSuccessfulAction: "group_join_approval_on" }), null);
+  assert.equal(resolveContextualGroupFollowUp("allow all members to send messages", { lastSuccessfulAction: "group_announcement_on" })?.action, "group_announcement_off");
 });
