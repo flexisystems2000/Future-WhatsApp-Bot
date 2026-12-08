@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { listHydraWhatsAppCapabilities, classifyHydraWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateHydraReply, resolveContextualGroupFollowUp } from "../whatsapp-agent.js";
+import { listHydraWhatsAppCapabilities, classifyHydraWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateHydraReply, resolveContextualGroupFollowUp, resolveParticipantTargets } from "../whatsapp-agent.js";
 
 test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
   const capabilities = listHydraWhatsAppCapabilities();
@@ -245,4 +245,63 @@ test("includes recent same-chat turns when resolving a short follow-up", async (
   assert.match(systemPrompt, /Recent conversation in THIS chat/);
   assert.match(systemPrompt, /make the group admin-only/);
   assert.equal(result.action, "group_announcement_off");
+});
+
+
+test("resolves a mentioned participant through WhatsApp LID mapping and live group metadata", async () => {
+  const sock = {
+    signalRepository: { lidMapping: { getPNForLID: async lid => lid === "123456789@lid" ? "2348012345678:4@s.whatsapp.net" : null } },
+    groupMetadata: async () => ({ participants: [
+      { id: "2348012345678@s.whatsapp.net", lid: "123456789@lid", admin: null }
+    ] })
+  };
+  const targets = await resolveParticipantTargets(
+    sock,
+    "120363000000000000@g.us",
+    {},
+    { message: { extendedTextMessage: { contextInfo: { mentionedJid: ["123456789@lid"] } } } }
+  );
+  assert.deepEqual(targets, ["2348012345678@s.whatsapp.net"]);
+});
+
+test("resolves a quoted-message sender as the participant target", async () => {
+  const sock = {
+    groupMetadata: async () => ({ participants: [
+      { id: "2348098765432@s.whatsapp.net", admin: null }
+    ] })
+  };
+  const targets = await resolveParticipantTargets(
+    sock,
+    "120363000000000000@g.us",
+    {},
+    { message: { extendedTextMessage: { contextInfo: {
+      stanzaId: "quoted-message-id",
+      participant: "2348098765432:2@s.whatsapp.net",
+      remoteJid: "120363000000000000@g.us"
+    } } } }
+  );
+  assert.deepEqual(targets, ["2348098765432@s.whatsapp.net"]);
+});
+
+test("accepts explicit phone numbers and deduplicates PN/LID aliases for one participant", async () => {
+  const sock = {
+    signalRepository: { lidMapping: { getPNForLID: async () => "2348012345678@s.whatsapp.net" } },
+    groupMetadata: async () => ({ participants: [
+      { id: "2348012345678@s.whatsapp.net", lid: "123456789@lid", phoneNumber: "2348012345678@s.whatsapp.net" }
+    ] })
+  };
+  const targets = await resolveParticipantTargets(
+    sock,
+    "120363000000000000@g.us",
+    { participants: ["2348012345678", "123456789@lid"] },
+    {}
+  );
+  assert.deepEqual(targets, ["2348012345678@s.whatsapp.net"]);
+});
+
+test("asks for a target instead of inventing one when no participant is identified", async () => {
+  await assert.rejects(
+    resolveParticipantTargets({ groupMetadata: async () => ({ participants: [] }) }, "120363000000000000@g.us", {}, {}),
+    /mention the person, reply to their message, or provide their full WhatsApp number/
+  );
 });
