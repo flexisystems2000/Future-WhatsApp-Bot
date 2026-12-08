@@ -1,0 +1,41 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { toGeminiRequest, toOpenAICompatibleResponse } from "./whatsapp-ai.js";
+
+test("converts system and conversation messages into Gemini contents", () => {
+  const request = toGeminiRequest([
+    { role: "system", content: "Follow the registry." },
+    { role: "user", content: "Lock the group." },
+    { role: "assistant", content: "Which setting?" }
+  ], { maxTokens: 200, temperature: 0.1 });
+  assert.equal(request.config.systemInstruction.parts[0].text, "Follow the registry.");
+  assert.deepEqual(request.contents.map(item => item.role), ["user", "model"]);
+  assert.equal(request.config.maxOutputTokens, 200);
+});
+
+test("converts OpenAI function tools to Gemini declarations", () => {
+  const request = toGeminiRequest([{ role: "user", content: "Lock it." }], {
+    tools: [{ type: "function", function: {
+      name: "resolve_whatsapp_intent", description: "Select an action",
+      parameters: { type: "object", properties: { action: { type: "string" } } }
+    } }],
+    tool_choice: "auto"
+  });
+  assert.equal(request.config.tools[0].functionDeclarations[0].name, "resolve_whatsapp_intent");
+  assert.equal(request.config.toolConfig.functionCallingConfig.mode, "AUTO");
+});
+
+test("maps Gemini function calls to the OpenAI-compatible shape expected by DEVORA", () => {
+  const result = toOpenAICompatibleResponse({
+    functionCalls: [{ name: "resolve_whatsapp_intent", args: { action: "group_announcement_on" } }]
+  });
+  const call = result.choices[0].message.tool_calls[0];
+  assert.equal(call.function.name, "resolve_whatsapp_intent");
+  assert.deepEqual(JSON.parse(call.function.arguments), { action: "group_announcement_on" });
+});
+
+test("preserves Gemini text responses", () => {
+  const result = toOpenAICompatibleResponse({ text: "The group is now admin-only." });
+  assert.equal(result.choices[0].message.content, "The group is now admin-only.");
+  assert.equal(result.choices[0].finish_reason, "stop");
+});
