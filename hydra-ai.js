@@ -21,7 +21,7 @@ function isRetryableProviderError(error) {
 
 async function hydraGroqFallback(messages, options) {
   if (!hydraGroqKeys.length) {
-    throw new Error("HYDRA's Gemini request failed and no HYDRA-specific fallback key is configured.");
+    throw new Error("No HYDRA Groq API key is configured.");
   }
   let lastError;
   for (let attempt = 0; attempt < hydraGroqKeys.length; attempt++) {
@@ -37,7 +37,7 @@ async function hydraGroqFallback(messages, options) {
           ? { tools: options.tools, tool_choice: options.tool_choice || "auto" } : {})
       });
       currentHydraGroqKeyIndex = (index + 1) % hydraGroqKeys.length;
-      console.warn("[HYDRA] Gemini unavailable; completed the WhatsApp request through HYDRA's dedicated fallback.");
+      console.log("[HYDRA] WhatsApp request completed through HYDRA primary Groq model (" + HYDRA_GROQ_MODEL + ").");
       return completion;
     } catch (error) { lastError = error; }
   }
@@ -45,10 +45,21 @@ async function hydraGroqFallback(messages, options) {
 }
 
 export async function createHydraAICompletion(messages, options = {}) {
-  if (!gemini) {
-    if (hydraGroqKeys.length) return hydraGroqFallback(messages, options);
-    throw new Error("HYDRA_GEMINI_API_KEY (or legacy GEMINI_API_KEY) is not configured.");
+  // Prefer the dedicated HYDRA Groq model. Gemini quota exhaustion must not
+  // block WhatsApp operations; Gemini remains a secondary recovery provider.
+  if (hydraGroqKeys.length) {
+    try {
+      return await hydraGroqFallback(messages, options);
+    } catch (groqError) {
+      console.error("[HYDRA] Primary Groq request failed:", groqError?.message || groqError);
+      if (!gemini) throw groqError;
+      console.warn("[HYDRA] Trying Gemini as the secondary provider.");
+    }
+  } else if (!gemini) {
+    throw new Error("No HYDRA Groq or Gemini API key is configured.");
   }
+
+  if (!gemini) throw new Error("HYDRA's primary Groq provider is unavailable and Gemini is not configured.");
   try {
     const request = toGeminiRequest(messages, options);
     const model = options.model || HYDRA_GEMINI_MODEL;
@@ -57,11 +68,10 @@ export async function createHydraAICompletion(messages, options = {}) {
       contents: request.contents,
       config: request.config
     });
-    console.log("[HYDRA] WhatsApp request completed through Gemini (" + model + ").");
+    console.log("[HYDRA] WhatsApp request completed through secondary Gemini provider (" + model + ").");
     return toOpenAICompatibleResponse(response);
   } catch (error) {
-    if (!isRetryableProviderError(error)) throw error;
-    console.warn("[HYDRA] Gemini temporarily unavailable; checking HYDRA's dedicated fallback:", error?.message || error);
-    return hydraGroqFallback(messages, options);
+    throw new Error("HYDRA primary Groq and secondary Gemini requests failed. " +
+      String(error?.message || error).slice(0, 300));
   }
 }
