@@ -6,8 +6,9 @@ const HYDRA_GEMINI_MODEL = process.env.HYDRA_GEMINI_MODEL || process.env.GEMINI_
 const HYDRA_GEMINI_API_KEY = (process.env.HYDRA_GEMINI_API_KEY || process.env.GEMINI_API_KEY || "").trim();
 const gemini = HYDRA_GEMINI_API_KEY ? new GoogleGenAI({ apiKey: HYDRA_GEMINI_API_KEY }) : null;
 
-// HYDRA's optional fallback has its own credentials and model. It never consumes DEVORA's Groq key pool.
-const hydraGroqKeys = (process.env.HYDRA_GROQ_API_KEYS || process.env.HYDRA_GROQ_API_KEY || "")
+// HYDRA has its own fallback model and key rotation. Dedicated HYDRA keys are preferred;
+// legacy Groq keys remain a compatibility fallback without reusing DEVORA's model selection.
+const hydraGroqKeys = (process.env.HYDRA_GROQ_API_KEYS || process.env.HYDRA_GROQ_API_KEY || process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "")
   .split(",").map(key => key.trim()).filter(Boolean);
 const HYDRA_GROQ_MODEL = process.env.HYDRA_GROQ_MODEL || "openai/gpt-oss-20b";
 let currentHydraGroqKeyIndex = 0;
