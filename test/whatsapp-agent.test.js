@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { listHydraWhatsAppCapabilities, classifyHydraWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateHydraReply, resolveContextualGroupFollowUp } from "../whatsapp-agent.js";
+import { listHydraWhatsAppCapabilities, classifyHydraWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateHydraReply, resolveContextualGroupFollowUp, resolveParticipantTargets, performParticipantOperation } from "../whatsapp-agent.js";
 
 test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
   const capabilities = listHydraWhatsAppCapabilities();
@@ -29,7 +29,7 @@ test("fails closed on model-generated actions outside the registry", async () =>
   const result = await classifyHydraWhatsAppIntent("Do something unknown", async () =>
     JSON.stringify({ action: "delete_entire_account", args: {} })
   );
-  assert.equal(result.action, "CHAT");
+  assert.equal(result.action, "CLARIFY");
 });
 
 test("classifies Channel Questions as native free-form questions, not polls", async () => {
@@ -88,11 +88,19 @@ test("limits tagged group administrators to group-scoped WhatsApp actions", () =
   assert.equal(isGroupAdminActionAllowed("group_announcement_off"), true);
   assert.equal(isGroupAdminActionAllowed("group_poll"), true);
   assert.equal(isGroupAdminActionAllowed("group_event"), true);
+  assert.equal(isGroupAdminActionAllowed("message_delete"), true);
   assert.equal(isGroupAdminActionAllowed("moderation_v2_on"), true);
   assert.equal(isGroupAdminActionAllowed("group_create"), false);
   assert.equal(isGroupAdminActionAllowed("channel_quiz"), false);
   assert.equal(isGroupAdminActionAllowed("profile_name"), false);
   assert.equal(isGroupAdminActionAllowed("contact_block"), false);
+});
+
+test("executes destructive group actions without bot confirmation while preserving message-delete handling", async () => {
+  const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /pendingConfirmations|HIGH_RISK|confirmation_required|confirm to proceed/);
+  assert.match(source, /case "message_delete":[\s\S]*?sock\.sendMessage\(deleteChat, \{ delete: deleteKey \}\)/);
+  assert.match(source, /Verified group administrators may invoke only group-scoped actions/);
 });
 
 test("includes current group context and verified-admin scope in intent classification", async () => {
@@ -113,7 +121,7 @@ test("routes natural group-setting language through HYDRA tool selection instead
     const result = await classifyHydraWhatsAppIntent(prompt, async (messages, options) => {
       aiCalled = true;
       assert.equal(options.model, undefined);
-      assert.equal(options.tool_choice, "auto");
+      assert.equal(options.tool_choice, "required");
       assert.equal(options.tools?.[0]?.function?.name, "resolve_whatsapp_intent");
       assert.match(messages[0].content, /Do not require exact wording/);
       return { tool_calls: [{ function: { name: "resolve_whatsapp_intent", arguments: JSON.stringify({ action: "group_announcement_on", args: {} }) } }] };
@@ -172,10 +180,9 @@ test("does not invent a hardcoded reply when HYDRA response generation fails", a
   );
 });
 
-test("uses HYDRA identity and AI-generated response handling for confirmations, errors and moderation", async () => {
+test("uses HYDRA identity and AI-generated response handling for errors and moderation", async () => {
   const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
   assert.match(source, /You are HYDRA, the WhatsApp operations agent and intent classifier/);
-  assert.match(source, /outcome: "confirmation_required"/);
   assert.match(source, /outcome: "failure"/);
   assert.match(source, /outcome: "moderation_warning"/);
   assert.match(source, /outcome: "moderation_removal"/);
@@ -218,4 +225,143 @@ test("passes the previous clarification into the next intent decision", async ()
 test("keeps follow-up context scoped to the exact previous group setting", () => {
   assert.equal(resolveContextualGroupFollowUp("open the group back", { lastSuccessfulAction: "group_join_approval_on" }), null);
   assert.equal(resolveContextualGroupFollowUp("allow all members to send messages", { lastSuccessfulAction: "group_announcement_on" })?.action, "group_announcement_off");
+});
+
+test("requires a registered function decision and retries malformed model output once", async () => {
+  let calls = 0;
+  const result = await classifyHydraWhatsAppIntent("lock the group", async (_messages, options) => {
+    calls++;
+    assert.equal(options.tool_choice, "required");
+    if (calls === 1) return "I think you want to lock it.";
+    return { tool_calls: [{ function: { name: "resolve_whatsapp_intent", arguments: JSON.stringify({ action: "group_announcement_on", args: {} }) } }] };
+  }, { groupJid: "120363000000000000@g.us", authorizationScope: "owner_group" });
+  assert.equal(calls, 2);
+  assert.equal(result.action, "group_announcement_on");
+});
+
+test("includes recent same-chat turns when resolving a short follow-up", async () => {
+  let systemPrompt = "";
+  const result = await classifyHydraWhatsAppIntent("open it back", async messages => {
+    systemPrompt = messages[0].content;
+    return { tool_calls: [{ function: { name: "resolve_whatsapp_intent", arguments: JSON.stringify({ action: "group_announcement_off", args: {} }) } }] };
+  }, {
+    groupJid: "120363000000000000@g.us",
+    authorizationScope: "owner_group",
+    conversationMemory: { recentTurns: [{ user: "make the group admin-only", assistant: "Completed group_announcement_on.", action: "group_announcement_on" }] }
+  });
+  assert.match(systemPrompt, /Recent conversation in THIS chat/);
+  assert.match(systemPrompt, /make the group admin-only/);
+  assert.equal(result.action, "group_announcement_off");
+});
+
+
+test("resolves a mentioned participant through WhatsApp LID mapping and live group metadata", async () => {
+  const sock = {
+    signalRepository: { lidMapping: { getPNForLID: async lid => lid === "123456789@lid" ? "2348012345678:4@s.whatsapp.net" : null } },
+    groupMetadata: async () => ({ participants: [
+      { id: "2348012345678@s.whatsapp.net", lid: "123456789@lid", admin: null }
+    ] })
+  };
+  const targets = await resolveParticipantTargets(
+    sock,
+    "120363000000000000@g.us",
+    {},
+    { message: { extendedTextMessage: { contextInfo: { mentionedJid: ["123456789@lid"] } } } }
+  );
+  assert.deepEqual(targets, ["2348012345678@s.whatsapp.net"]);
+});
+
+test("resolves a quoted-message sender as the participant target", async () => {
+  const sock = {
+    groupMetadata: async () => ({ participants: [
+      { id: "2348098765432@s.whatsapp.net", admin: null }
+    ] })
+  };
+  const targets = await resolveParticipantTargets(
+    sock,
+    "120363000000000000@g.us",
+    {},
+    { message: { extendedTextMessage: { contextInfo: {
+      stanzaId: "quoted-message-id",
+      participant: "2348098765432:2@s.whatsapp.net",
+      remoteJid: "120363000000000000@g.us"
+    } } } }
+  );
+  assert.deepEqual(targets, ["2348098765432@s.whatsapp.net"]);
+});
+
+test("accepts explicit phone numbers and deduplicates PN/LID aliases for one participant", async () => {
+  const sock = {
+    signalRepository: { lidMapping: { getPNForLID: async () => "2348012345678@s.whatsapp.net" } },
+    groupMetadata: async () => ({ participants: [
+      { id: "2348012345678@s.whatsapp.net", lid: "123456789@lid", phoneNumber: "2348012345678@s.whatsapp.net" }
+    ] })
+  };
+  const targets = await resolveParticipantTargets(
+    sock,
+    "120363000000000000@g.us",
+    { participants: ["2348012345678", "123456789@lid"] },
+    {}
+  );
+  assert.deepEqual(targets, ["2348012345678@s.whatsapp.net"]);
+});
+
+test("asks for a target instead of inventing one when no participant is identified", async () => {
+  await assert.rejects(
+    resolveParticipantTargets({ groupMetadata: async () => ({ participants: [] }) }, "120363000000000000@g.us", {}, {}),
+    /Mention them, reply to their message, or provide their full WhatsApp number/i
+  );
+});
+
+
+test("reports per-person participant results and sends invite fallback for privacy-restricted additions", async () => {
+  const sent = [];
+  const sock = {
+    groupParticipantsUpdate: async (_group, [jid], operation) => {
+      assert.equal(operation, "add");
+      return [{ jid, status: jid.startsWith("234801") ? "200" : "403" }];
+    },
+    groupInviteCode: async () => "freshInviteCode",
+    sendMessage: async (jid, payload) => sent.push({ jid, payload })
+  };
+  const result = await performParticipantOperation({
+    sock,
+    groupJid: "120363000000000000@g.us",
+    args: { participants: ["2348011111111", "2348022222222"] },
+    msg: {},
+    operation: "add",
+    metadata: { participants: [
+      { id: "2348011111111@s.whatsapp.net" },
+      { id: "2348022222222@s.whatsapp.net" }
+    ] }
+  });
+  assert.equal(result.total, 2);
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.invited, 1);
+  assert.equal(result.failed, 0);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].payload.text, /https:\/\/chat\.whatsapp\.com\/freshInviteCode/);
+});
+
+test("does not report a failed removal as successful", async () => {
+  const sock = {
+    groupParticipantsUpdate: async (_group, [jid], operation) => {
+      assert.equal(operation, "remove");
+      return [{ jid, status: jid.startsWith("234803") ? "200" : "403" }];
+    }
+  };
+  const result = await performParticipantOperation({
+    sock,
+    groupJid: "120363000000000000@g.us",
+    args: { participants: ["2348033333333", "2348044444444"] },
+    msg: {},
+    operation: "remove",
+    metadata: { participants: [
+      { id: "2348033333333@s.whatsapp.net" },
+      { id: "2348044444444@s.whatsapp.net" }
+    ] }
+  });
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.failed, 1);
+  assert.equal(result.invited, 0);
 });
