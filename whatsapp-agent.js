@@ -363,6 +363,11 @@ export async function classifyWhatsAppIntent(prompt, callAI, context = {}) {
   if (parsed.action === "CLARIFY") return { action: "CLARIFY", question: cleanString(parsed.question, 500), args: {} };
   if (!ACTION_BY_ID.has(parsed.action)) return { action: "CHAT", args: {} };
   const args = parsed.args && typeof parsed.args === "object" && !Array.isArray(parsed.args) ? parsed.args : {};
+  // The live group context is trusted runtime data; never make the model invent or supply it.
+  if (groupScope && groupJid && (parsed.action.startsWith("group_") || parsed.action.startsWith("moderation_"))) {
+    args.groupJid = groupJid;
+    if (parsed.action === "group_status_publish") args.groupJids = [groupJid];
+  }
   return { action: parsed.action, args };
 }
 
