@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { listHydraWhatsAppCapabilities, classifyHydraWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateHydraReply, resolveContextualGroupFollowUp, resolveParticipantTargets, performParticipantOperation } from "../whatsapp-agent.js";
+import { listHydraWhatsAppCapabilities, classifyHydraWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateHydraReply, resolveContextualGroupFollowUp, resolveParticipantTargets, performParticipantOperation, extractExplicitPhoneNumbers, normalizeAiParticipantNumbers } from "../whatsapp-agent.js";
 
 test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
   const capabilities = listHydraWhatsAppCapabilities();
@@ -565,4 +565,27 @@ test("does not treat a missing Baileys add status as success unless fresh group 
   assert.equal(result.succeeded, 0);
   assert.equal(result.failed, 1);
   assert.match(result.details.join(" "), /no success status/i);
+});
+
+
+test("extracts explicit participant phone numbers from the incoming request even when the model omits tool arguments", () => {
+  assert.deepEqual(extractExplicitPhoneNumbers("Add +234 813 187 2290 to this group"), ["+234 813 187 2290"]);
+  assert.deepEqual(extractExplicitPhoneNumbers("Please add 09012711764"), ["09012711764"]);
+  assert.deepEqual(extractExplicitPhoneNumbers("Add 2348131872290@s.whatsapp.net"), []);
+});
+
+test("normalizes explicit international participant numbers without relying on model-generated mappings", () => {
+  const participants = extractExplicitPhoneNumbers("Add +234 813 187 2290");
+  const args = {
+    participants,
+    normalizedParticipants: [{
+      input: participants[0],
+      e164: "+" + participants[0].replace(/\\D/g, ""),
+      country: "explicit international calling code"
+    }]
+  };
+  assert.deepEqual(normalizeAiParticipantNumbers(args), [{
+    inputDigits: "2348131872290",
+    e164Digits: "2348131872290"
+  }]);
 });
