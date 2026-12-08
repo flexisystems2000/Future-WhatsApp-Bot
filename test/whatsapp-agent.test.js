@@ -415,3 +415,57 @@ test("does not report a failed removal as successful", async () => {
   assert.equal(result.failed, 1);
   assert.equal(result.invited, 0);
 });
+
+
+test("preflights add targets with Baileys onWhatsApp and skips unregistered numbers", async () => {
+  let addCalls = 0;
+  const sock = {
+    onWhatsApp: async number => {
+      assert.equal(number, "2348131872290");
+      return [{ exists: false, jid: number + "@s.whatsapp.net" }];
+    },
+    groupParticipantsUpdate: async () => { addCalls++; return [{ status: "200" }]; }
+  };
+  const result = await performParticipantOperation({
+    sock, groupJid: "120363000000000000@g.us",
+    args: { participants: ["2348131872290"] }, msg: {}, operation: "add",
+    metadata: { participants: [] }
+  });
+  assert.equal(addCalls, 0);
+  assert.equal(result.failed, 1);
+  assert.match(result.details.join(" "), /not registered on WhatsApp/i);
+});
+
+test("captures WhatsApp HTTP 400 response details without retrying or losing the supplied target", async () => {
+  let calls = 0;
+  const sock = {
+    groupParticipantsUpdate: async () => {
+      calls++;
+      return [{ status: "400", content: { error: "bad-request", message: "participant is not eligible" } }];
+    }
+  };
+  const result = await performParticipantOperation({
+    sock, groupJid: "120363000000000000@g.us",
+    args: { participants: ["2348131872290"] }, msg: {}, operation: "add",
+    metadata: { participants: [] }
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.failed, 1);
+  assert.match(result.details.join(" "), /HTTP 400/i);
+  assert.match(result.details.join(" "), /participant is not eligible/i);
+  assert.doesNotMatch(result.details.join(" "), /2348131872290/);
+});
+
+test("preserves structured details from thrown WhatsApp HTTP 400 errors", async () => {
+  const error = new Error("Bad Request");
+  error.output = { statusCode: 400, payload: { message: "group participant rejected" } };
+  const sock = { groupParticipantsUpdate: async () => { throw error; } };
+  const result = await performParticipantOperation({
+    sock, groupJid: "120363000000000000@g.us",
+    args: { participants: ["2348131872290"] }, msg: {}, operation: "add",
+    metadata: { participants: [] }
+  });
+  assert.equal(result.failed, 1);
+  assert.match(result.details.join(" "), /HTTP 400/i);
+  assert.match(result.details.join(" "), /group participant rejected/i);
+});

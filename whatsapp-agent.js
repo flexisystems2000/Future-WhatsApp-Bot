@@ -310,6 +310,39 @@ async function resolveParticipantTargets(sock, groupJid, args = {}, msg = {}, me
   return resolved;
 }
 
+function maskParticipantTarget(value) {
+  const raw = String(value || "").split("@")[0].replace(/[^0-9]/g, "");
+  return raw.length > 4 ? "••••" + raw.slice(-4) : "[unknown]";
+}
+
+function sanitizeParticipantDiagnostic(value) {
+  const text = typeof value === "string" ? value : safeJson(value);
+  return String(text || "").slice(0, 900)
+    .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, "Bearer [redacted]")
+    .replace(/(?:\+?\d[\d\s().-]{6,}\d)/g, "[redacted number]")
+    .replace(/(access[_-]?token|refresh[_-]?token|authorization|password|secret)(\s*[=:]\s*)[^,;\s}]+/gi, "$1$2[redacted]");
+}
+
+function participantErrorInfo(errorOrResult) {
+  const entry = Array.isArray(errorOrResult) ? errorOrResult[0] : errorOrResult;
+  const status = String(
+    entry?.status ?? errorOrResult?.output?.statusCode ??
+    errorOrResult?.statusCode ?? errorOrResult?.response?.status ??
+    errorOrResult?.data?.status ?? ""
+  );
+  const payload = errorOrResult?.output?.payload ??
+    errorOrResult?.response?.data ?? errorOrResult?.data ??
+    entry?.content ?? entry?.message ?? entry?.error ?? null;
+  const message = errorOrResult instanceof Error
+    ? errorOrResult.message
+    : entry?.message || entry?.error || "";
+  return {
+    status,
+    message: sanitizeParticipantDiagnostic(message),
+    response: payload == null ? "" : sanitizeParticipantDiagnostic(payload)
+  };
+}
+
 async function performParticipantOperation({ sock, groupJid, args, msg, operation, metadata }) {
   const targets = await resolveParticipantTargets(sock, groupJid, args, msg, metadata);
   const outcomes = { succeeded: 0, invited: 0, failed: 0, details: [] };
@@ -317,7 +350,7 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
     const entry = Array.isArray(result) ? result[0] : result;
     return entry?.status === undefined || entry?.status === null ? "" : String(entry.status);
   };
-  const errorStatus = error => String(error?.output?.statusCode || error?.statusCode || error?.data?.status || "");
+  const errorStatus = error => participantErrorInfo(error).status;
   const isParticipantPresent = async target => {
     try {
       const fresh = await sock.groupMetadata(groupJid);
@@ -332,6 +365,31 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
 
   for (const target of targets) {
     try {
+      // Match the standard Baileys flow: validate a phone identity when the
+      // socket exposes onWhatsApp, then use groupParticipantsUpdate for the
+      // actual group operation. A failed lookup is diagnostic, not a guess.
+      if (operation === "add" && typeof sock.onWhatsApp === "function" && target.endsWith("@s.whatsapp.net")) {
+        try {
+          const lookup = await sock.onWhatsApp(target.split("@")[0]);
+          const identity = Array.isArray(lookup) ? lookup[0] : lookup;
+          if (identity && identity.exists === false) {
+            outcomes.failed++;
+            outcomes.details.push("WhatsApp account lookup says the supplied number is not registered on WhatsApp.");
+            console.warn("[HYDRA][ParticipantAdd] Preflight lookup says target is not registered:", JSON.stringify({
+              group: String(groupJid || "").slice(0, 80),
+              target: maskParticipantTarget(target),
+              lookup: sanitizeParticipantDiagnostic(identity)
+            }));
+            continue;
+          }
+        } catch (lookupError) {
+          console.warn("[HYDRA][ParticipantAdd] onWhatsApp preflight unavailable; continuing with native add:", JSON.stringify({
+            target: maskParticipantTarget(target),
+            error: participantErrorInfo(lookupError)
+          }));
+        }
+      }
+
       let result;
       let status;
       try {
@@ -339,7 +397,14 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
         status = resultStatus(result);
       } catch (error) {
         status = errorStatus(error);
-        if (!(operation === "add" && status === "408")) throw error;
+        if (!(operation === "add" && status === "408")) {
+          const diagnostic = participantErrorInfo(error);
+          console.error("[HYDRA][ParticipantOperation] Native Baileys request threw:", JSON.stringify({
+            operation, status, group: String(groupJid || "").slice(0, 80),
+            target: maskParticipantTarget(target), error: diagnostic
+          }));
+          throw error;
+        }
       }
 
       // A 408 is a timeout, not a definitive rejection. WhatsApp may have
@@ -382,13 +447,32 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
         }
       } else {
         outcomes.failed++;
-        outcomes.details.push(status === "408"
-          ? "WhatsApp timed out twice. I checked the group and could not confirm that the member was added; try again later."
-          : "WhatsApp returned status " + status + ".");
+        const diagnostic = participantErrorInfo(result);
+        console.error("[HYDRA][ParticipantOperation] WhatsApp returned a non-success participant status:", JSON.stringify({
+          operation, status, group: String(groupJid || "").slice(0, 80),
+          target: maskParticipantTarget(target), response: diagnostic
+        }));
+        if (status === "408") {
+          outcomes.details.push("WhatsApp timed out twice. I checked the group and could not confirm that the member was added; try again later.");
+        } else if (status === "400") {
+          outcomes.details.push("WhatsApp rejected the participant request with HTTP 400. The number was already supplied and resolved; do not ask the user to repeat it. Check the captured server diagnostic for the precise rejection reason.");
+          if (diagnostic.response) outcomes.details.push("WhatsApp response detail: " + diagnostic.response);
+        } else {
+          outcomes.details.push("WhatsApp returned status " + (status || "unknown") + (diagnostic.response ? ": " + diagnostic.response : "."));
+        }
       }
     } catch (error) {
       outcomes.failed++;
-      outcomes.details.push(String(error?.message || "WhatsApp rejected the participant operation.").slice(0, 180));
+      const diagnostic = participantErrorInfo(error);
+      console.error("[HYDRA][ParticipantOperation] Participant operation failed:", JSON.stringify({
+        operation, status: diagnostic.status || "unknown",
+        group: String(groupJid || "").slice(0, 80),
+        target: maskParticipantTarget(target), error: diagnostic
+      }));
+      outcomes.details.push(diagnostic.status === "400"
+        ? "WhatsApp rejected the supplied participant with HTTP 400. The number was already provided; do not ask the user to repeat it. Check the server diagnostic for the exact rejection reason."
+        : String(diagnostic.message || "WhatsApp rejected the participant operation.").slice(0, 180));
+      if (diagnostic.response) outcomes.details.push("WhatsApp response detail: " + diagnostic.response);
     }
     if (targets.length > 1) await new Promise(resolve => setTimeout(resolve, 600));
   }
