@@ -29,7 +29,7 @@ test("fails closed on model-generated actions outside the registry", async () =>
   const result = await classifyHydraWhatsAppIntent("Do something unknown", async () =>
     JSON.stringify({ action: "delete_entire_account", args: {} })
   );
-  assert.equal(result.action, "CHAT");
+  assert.equal(result.action, "CLARIFY");
 });
 
 test("classifies Channel Questions as native free-form questions, not polls", async () => {
@@ -113,7 +113,7 @@ test("routes natural group-setting language through HYDRA tool selection instead
     const result = await classifyHydraWhatsAppIntent(prompt, async (messages, options) => {
       aiCalled = true;
       assert.equal(options.model, undefined);
-      assert.equal(options.tool_choice, "auto");
+      assert.equal(options.tool_choice, "required");
       assert.equal(options.tools?.[0]?.function?.name, "resolve_whatsapp_intent");
       assert.match(messages[0].content, /Do not require exact wording/);
       return { tool_calls: [{ function: { name: "resolve_whatsapp_intent", arguments: JSON.stringify({ action: "group_announcement_on", args: {} }) } }] };
@@ -218,4 +218,31 @@ test("passes the previous clarification into the next intent decision", async ()
 test("keeps follow-up context scoped to the exact previous group setting", () => {
   assert.equal(resolveContextualGroupFollowUp("open the group back", { lastSuccessfulAction: "group_join_approval_on" }), null);
   assert.equal(resolveContextualGroupFollowUp("allow all members to send messages", { lastSuccessfulAction: "group_announcement_on" })?.action, "group_announcement_off");
+});
+
+test("requires a registered function decision and retries malformed model output once", async () => {
+  let calls = 0;
+  const result = await classifyHydraWhatsAppIntent("lock the group", async (_messages, options) => {
+    calls++;
+    assert.equal(options.tool_choice, "required");
+    if (calls === 1) return "I think you want to lock it.";
+    return { tool_calls: [{ function: { name: "resolve_whatsapp_intent", arguments: JSON.stringify({ action: "group_announcement_on", args: {} }) } }] };
+  }, { groupJid: "120363000000000000@g.us", authorizationScope: "owner_group" });
+  assert.equal(calls, 2);
+  assert.equal(result.action, "group_announcement_on");
+});
+
+test("includes recent same-chat turns when resolving a short follow-up", async () => {
+  let systemPrompt = "";
+  const result = await classifyHydraWhatsAppIntent("open it back", async messages => {
+    systemPrompt = messages[0].content;
+    return { tool_calls: [{ function: { name: "resolve_whatsapp_intent", arguments: JSON.stringify({ action: "group_announcement_off", args: {} }) } }] };
+  }, {
+    groupJid: "120363000000000000@g.us",
+    authorizationScope: "owner_group",
+    conversationMemory: { recentTurns: [{ user: "make the group admin-only", assistant: "Completed group_announcement_on.", action: "group_announcement_on" }] }
+  });
+  assert.match(systemPrompt, /Recent conversation in THIS chat/);
+  assert.match(systemPrompt, /make the group admin-only/);
+  assert.equal(result.action, "group_announcement_off");
 });
