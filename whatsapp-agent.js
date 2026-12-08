@@ -345,7 +345,7 @@ function parseParticipantPayload(value, depth = 0) {
 function participantErrorInfo(errorOrResult) {
   const entry = Array.isArray(errorOrResult) ? errorOrResult[0] : errorOrResult;
   const outerStatus = String(entry?.status ?? errorOrResult?.output?.statusCode ?? errorOrResult?.statusCode ?? errorOrResult?.response?.status ?? errorOrResult?.data?.status ?? "");
-  const payload = errorOrResult?.output?.payload ?? errorOrResult?.response?.data ?? errorOrResult?.data ?? entry?.content ?? entry?.message ?? entry?.error ?? null;
+  const payload = errorOrResult?.output?.payload ?? errorOrResult?.response?.data ?? errorOrResult?.data ?? entry?.response ?? entry?.content ?? entry?.message ?? entry?.error ?? null;
   const parsedPayload = parseParticipantPayload(payload);
   const nestedStatuses = [];
   const collectStatuses = (value, depth = 0) => {
