@@ -413,7 +413,6 @@ async function resolveParticipantTargets(sock, groupJid, args = {}, msg = {}, me
 
   const groupMetadata = metadata || await sock.groupMetadata(groupJid);
   const participants = groupMetadata?.participants || [];
-  const mapper = sock?.signalRepository?.lidMapping;
   const resolved = [];
 
   for (const candidate of unique) {
