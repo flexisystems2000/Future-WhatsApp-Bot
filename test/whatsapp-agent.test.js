@@ -417,23 +417,28 @@ test("does not report a failed removal as successful", async () => {
 });
 
 
-test("preflights add targets with Baileys onWhatsApp and skips unregistered numbers", async () => {
+test("uses JARVIS direct phone-to-JID addition without onWhatsApp preflight", async () => {
   let addCalls = 0;
+  let preflightCalls = 0;
   const sock = {
-    onWhatsApp: async number => {
-      assert.equal(number, "2348131872290");
-      return [{ exists: false, jid: number + "@s.whatsapp.net" }];
-    },
-    groupParticipantsUpdate: async () => { addCalls++; return [{ status: "200" }]; }
+    onWhatsApp: async () => { preflightCalls++; return [{ exists: false }]; },
+    groupParticipantsUpdate: async (group, [jid], operation) => {
+      addCalls++;
+      assert.equal(group, "120363000000000000@g.us");
+      assert.equal(jid, "09012711764@s.whatsapp.net");
+      assert.equal(operation, "add");
+      return [{ jid, status: "200" }];
+    }
   };
   const result = await performParticipantOperation({
     sock, groupJid: "120363000000000000@g.us",
-    args: { participants: ["2348131872290"] }, msg: {}, operation: "add",
+    args: { participants: ["09012711764"] }, msg: {}, operation: "add",
     metadata: { participants: [] }
   });
-  assert.equal(addCalls, 0);
-  assert.equal(result.failed, 1);
-  assert.match(result.details.join(" "), /not registered on WhatsApp/i);
+  assert.equal(preflightCalls, 0);
+  assert.equal(addCalls, 1);
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.failed, 0);
 });
 
 test("captures WhatsApp HTTP 400 response details without retrying or losing the supplied target", async () => {
