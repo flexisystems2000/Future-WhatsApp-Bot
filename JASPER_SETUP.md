@@ -21,7 +21,13 @@ Register this exact redirect URI in both provider applications:
 
 `https://future-whatsapp-bot.onrender.com/integrations/callback`
 
-If the Render service URL changes, update the redirect URI in the provider consoles to match `RENDER_EXTERNAL_URL` plus `/integrations/callback`.
+If you later attach a custom domain to this same Render service and want the browser to finish on that domain while keeping the original Render URI registered with Google and Dropbox, set this optional Render variable:
+
+- `OAUTH_CALLBACK_FORWARD_BASE_URL=https://your-custom-domain.example`
+
+Set it to the custom domain origin only (no path or trailing callback path). The existing Render callback receives the provider response and sends a temporary HTTP 302 redirect to the same `/integrations/callback` path on the custom domain, preserving the OAuth `code` and `state` query parameters. The custom domain must point to this same service. Leave this variable unset until the custom domain is connected.
+
+**Important:** Keep the original Render callback URI registered in Google and Dropbox, and keep it as the OAuth `redirect_uri` used when starting authorization. The app deliberately uses that same original URI during the token exchange, as required by OAuth providers. Do not replace it with the custom domain unless you intentionally migrate both provider configurations.
 
 ## Google Cloud
 
