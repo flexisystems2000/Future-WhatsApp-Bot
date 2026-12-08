@@ -15,6 +15,7 @@ test("routes group setting operations and follow-ups to HYDRA", () => {
 test("keeps actual software development tasks with DEVORA", () => {
   assert.equal(detectOwnerAgentRoute("build a WhatsApp bot in my GitHub repository"), "developer");
   assert.equal(detectOwnerAgentRoute("inspect my repository and fix the API"), "developer");
+  assert.equal(detectOwnerAgentRoute("fix WhatsApp group action handling in my codebase"), "developer");
   assert.equal(hasExplicitDevelopmentAction("build a WhatsApp bot in my GitHub repository"), true);
 });
 
