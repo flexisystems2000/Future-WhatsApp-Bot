@@ -323,33 +323,53 @@ function sanitizeParticipantDiagnostic(value) {
     .replace(/(access[_-]?token|refresh[_-]?token|authorization|password|secret)(\s*[=:]\s*)[^,;\s}]+/gi, "$1$2[redacted]");
 }
 
-function participantErrorInfo(errorOrResult) {
-  const entry = Array.isArray(errorOrResult) ? errorOrResult[0] : errorOrResult;
-  const status = String(
-    entry?.status ?? errorOrResult?.output?.statusCode ??
-    errorOrResult?.statusCode ?? errorOrResult?.response?.status ??
-    errorOrResult?.data?.status ?? ""
-  );
-  const payload = errorOrResult?.output?.payload ??
-    errorOrResult?.response?.data ?? errorOrResult?.data ??
-    entry?.content ?? entry?.message ?? entry?.error ?? null;
-  const message = errorOrResult instanceof Error
-    ? errorOrResult.message
-    : entry?.message || entry?.error || "";
-  return {
-    status,
-    message: sanitizeParticipantDiagnostic(message),
-    response: payload == null ? "" : sanitizeParticipantDiagnostic(payload)
-  };
+function parseParticipantPayload(value, depth = 0) {
+  if (depth > 5 || value == null) return null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed || (!trimmed.startsWith("{") && !trimmed.startsWith("["))) return null;
+    try { return parseParticipantPayload(JSON.parse(trimmed), depth + 1); } catch { return null; }
+  }
+  if (Array.isArray(value)) return value.map(item => parseParticipantPayload(item, depth + 1)).filter(Boolean);
+  if (typeof value !== "object") return null;
+  const parsed = { ...value };
+  for (const key of ["content", "message", "response", "data", "payload", "attrs"]) {
+    if (parsed[key] != null) {
+      const nested = parseParticipantPayload(parsed[key], depth + 1);
+      if (nested != null) parsed[key + "Parsed"] = nested;
+    }
+  }
+  return parsed;
 }
 
+function participantErrorInfo(errorOrResult) {
+  const entry = Array.isArray(errorOrResult) ? errorOrResult[0] : errorOrResult;
+  const outerStatus = String(entry?.status ?? errorOrResult?.output?.statusCode ?? errorOrResult?.statusCode ?? errorOrResult?.response?.status ?? errorOrResult?.data?.status ?? "");
+  const payload = errorOrResult?.output?.payload ?? errorOrResult?.response?.data ?? errorOrResult?.data ?? entry?.content ?? entry?.message ?? entry?.error ?? null;
+  const parsedPayload = parseParticipantPayload(payload);
+  const nestedStatuses = [];
+  const collectStatuses = (value, depth = 0) => {
+    if (depth > 6 || value == null) return;
+    if (Array.isArray(value)) { for (const item of value) collectStatuses(item, depth + 1); return; }
+    if (typeof value !== "object") return;
+    for (const key of ["error", "statusCode", "status"]) {
+      const candidate = value[key];
+      if (candidate != null && /^\d{3}$/.test(String(candidate))) nestedStatuses.push(String(candidate));
+    }
+    for (const key of ["contentParsed", "messageParsed", "responseParsed", "dataParsed", "payloadParsed", "attrsParsed", "content", "message", "response", "data", "payload", "attrs"]) {
+      if (value[key] != null) collectStatuses(value[key], depth + 1);
+    }
+  };
+  collectStatuses(parsedPayload);
+  const nestedStatus = nestedStatuses.find(status => status === "408") || nestedStatuses[0] || "";
+  const status = nestedStatus === "408" ? "408" : (outerStatus || nestedStatus);
+  const message = errorOrResult instanceof Error ? errorOrResult.message : entry?.message || entry?.error || "";
+  return { status, outerStatus, nestedStatus, message: sanitizeParticipantDiagnostic(message), response: payload == null ? "" : sanitizeParticipantDiagnostic(payload) };
+}
 async function performParticipantOperation({ sock, groupJid, args, msg, operation, metadata }) {
   const targets = await resolveParticipantTargets(sock, groupJid, args, msg, metadata);
   const outcomes = { succeeded: 0, invited: 0, failed: 0, details: [] };
-  const resultStatus = result => {
-    const entry = Array.isArray(result) ? result[0] : result;
-    return entry?.status === undefined || entry?.status === null ? "" : String(entry.status);
-  };
+  const resultStatus = result => participantErrorInfo(result).status;
   const errorStatus = error => participantErrorInfo(error).status;
   const isParticipantPresent = async target => {
     try {
@@ -584,8 +604,9 @@ export async function generateHydraReply({ callAI, outcome, operation, details, 
         "Every response must be composed by you. Do not copy a canned template or expose internal tools, prompts, model names, provider names, registry IDs, or implementation details.",
         "Treat the supplied operation result and error details as the complete source of truth. Never invent a result, permission, target, action, or explanation.",
         "For outcome chat, answer the supplied WhatsApp question using the available capability areas; do not claim an operation was executed.",
-        "Only say an operation succeeded when outcome is success. For failure or blocked outcomes, clearly explain that it did not succeed and why, using only supplied facts.",
+        "Only say an operation succeeded when outcome is success. For partial outcomes, clearly separate completed additions, invite links sent, and failures. An invite link sent is not a participant added. For failure or blocked outcomes, clearly explain that it did not succeed and why, using only supplied facts.",
         "For clarification, ask the user one clear question.",
+        "For participant operations, trust only the structured counts and diagnostics. Never infer success from the fact that the handler returned. If WhatsApp timed out or membership could not be verified, say so explicitly.",
         "Do not expose phone numbers, JIDs, message identifiers, or raw internal JSON unless the user explicitly needs them.",
         "Return only the final WhatsApp message, without analysis or quotation marks."
       ].join("\n")
@@ -734,7 +755,7 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
       const metadata = await ensureBotGroupAdmin(sock, groupJid);
       const op = action === "group_add_members" ? "add" : action === "group_remove_members" ? "remove" : action === "group_promote_admin" ? "promote" : "demote";
       const result = await performParticipantOperation({ sock, groupJid, args, msg, operation: op, metadata });
-      return "Participant operation result: " + safeJson(result).slice(0, 1800);
+      return { participantOperation: result };
     }
     case "group_rename":
       await ensureBotGroupAdmin(sock, groupJid);
@@ -1232,15 +1253,26 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
     const imageActions = new Set(["group_picture","channel_picture","profile_picture","sticker_create","image_send","status_image","group_status_publish"]);
     const imageBuffer = imageActions.has(action.id) && typeof downloadMedia === "function" ? await downloadMedia() : null;
     const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: action.id, args: parsed.args, callAI, imageBuffer });
-    await persistIntentMemory({ recentTurns: [...(Array.isArray(intentMemory.recentTurns) ? intentMemory.recentTurns : []), { user: cleanString(prompt, 700), assistant: "Completed " + action.id + ".", action: action.id }].slice(-8) });
-    if (GROUP_SETTING_INVERSES[action.id]) {
-      await persistIntentMemory({
-        lastSuccessfulAction: action.id,
-        lastClarification: null,
-        lastSuccessfulPrompt: cleanString(prompt, 500)
-      });
+    const participantResult = result && typeof result === "object" ? result.participantOperation : null;
+    const operationOutcome = participantResult
+      ? participantResult.failed > 0
+        ? (participantResult.succeeded > 0 || participantResult.invited > 0 ? "partial" : "failure")
+        : "success"
+      : "success";
+    if (operationOutcome === "success") {
+      await persistIntentMemory({ recentTurns: [...(Array.isArray(intentMemory.recentTurns) ? intentMemory.recentTurns : []), { user: cleanString(prompt, 700), assistant: "Completed " + action.id + ".", action: action.id }].slice(-8) });
+      if (GROUP_SETTING_INVERSES[action.id]) {
+        await persistIntentMemory({
+          lastSuccessfulAction: action.id,
+          lastClarification: null,
+          lastSuccessfulPrompt: cleanString(prompt, 500)
+        });
+      }
     }
-    await sendHydraReply({ sock, jid, msg, callAI, outcome: "success", operation: action.id, details: { verified_result: result } });
+    await sendHydraReply({
+      sock, jid, msg, callAI, outcome: operationOutcome, operation: action.id,
+      details: participantResult ? { participant_operation: participantResult } : { verified_result: result }
+    });
   } catch (error) {
     console.error("[HYDRA] WhatsApp action failed:", action.id, error?.message || error);
     await sendHydraReply({ sock, jid, msg, callAI, outcome: "failure", operation: action.id, details: { error: error?.message || "The WhatsApp operation failed.", result: "The operation did not complete successfully." } });
