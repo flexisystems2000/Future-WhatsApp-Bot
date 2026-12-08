@@ -268,6 +268,41 @@ async function getSetting(pool, key, fallback = null) {
   const result = await pool.query("SELECT setting_value FROM bot_settings WHERE setting_key = $1", [key]);
   return result.rows[0]?.setting_value ?? fallback;
 }
+
+const GROUP_SETTING_INVERSES = Object.freeze({
+  group_announcement_on: "group_announcement_off",
+  group_announcement_off: "group_announcement_on",
+  group_info_restrict: "group_info_open",
+  group_info_open: "group_info_restrict",
+  group_join_approval_on: "group_join_approval_off",
+  group_join_approval_off: "group_join_approval_on",
+  group_member_add_admin: "group_member_add_all",
+  group_member_add_all: "group_member_add_admin"
+});
+
+export function resolveContextualGroupFollowUp(prompt, memory = {}) {
+  const previousAction = memory?.lastSuccessfulAction;
+  const inverse = GROUP_SETTING_INVERSES[previousAction];
+  if (!inverse) return null;
+  const text = String(prompt || "").toLowerCase();
+  const asksToReopenMessaging =
+    /\b(open|reopen|unlock|restore)\b/.test(text) ||
+    /\b(allow|let)\b[\s\S]{0,50}\b(everyone|members|all)\b[\s\S]{0,35}\b(send|message|chat|post)\b/.test(text) ||
+    /\b(open|unlock)\s+(it|the group|the chat)\s+back\b/.test(text);
+  const asksToLockMessaging =
+    /\b(lock|close|restrict)\b/.test(text) ||
+    /\b(admins?[- ]only|only admins)\b/.test(text);
+  if (previousAction === "group_announcement_on" && asksToReopenMessaging) return { action: inverse, args: {} };
+  if (previousAction === "group_announcement_off" && asksToLockMessaging) return { action: inverse, args: {} };
+  if (previousAction === "group_info_restrict" && /\b(open|unlock|allow)\b/.test(text)) return { action: inverse, args: {} };
+  if (previousAction === "group_info_open" && /\b(restrict|lock)\b/.test(text)) return { action: inverse, args: {} };
+  if (previousAction === "group_join_approval_on" && /\b(no approval|without approval|allow (anyone|members) to join)\b/.test(text)) return { action: inverse, args: {} };
+  if (previousAction === "group_join_approval_off" && /\b(require|turn on|enable)\b[\s\S]{0,35}\b(approval|admin approval)\b/.test(text)) return { action: inverse, args: {} };
+  if (previousAction === "group_member_add_admin" && /\b(allow|let)\b[\s\S]{0,35}\b(all members|everyone)\b[\s\S]{0,35}\b(add|invite)\b/.test(text)) return { action: inverse, args: {} };
+  if (previousAction === "group_member_add_all" && /\b(admins? only|only admins)\b[\s\S]{0,35}\b(add|invite)\b/.test(text)) return { action: inverse, args: {} };
+  return null;
+}
+
 function normalizeParticipantIdentity(value) {
   return String(value || "").trim().toLowerCase().replace(/:\d+(?=@)/, "").split("@")[0].replace(/[^a-z0-9]/g, "");
 }
@@ -368,6 +403,12 @@ export async function classifyWhatsAppIntent(prompt, callAI, context = {}) {
     context.authorizationScope === "group_admin" ? "The sender is a verified administrator of the current group and has tagged DEVORA. Choose ONLY group-scoped actions (group settings, participants, group poll/event, Group Status moderation/publishing/deletion). Never choose Channel, profile, contact, private messaging, or account-wide actions." : "",
     context.authorizationScope === "owner_group" ? "The connected account owner is issuing this request inside the current group. Only execute group-scoped actions in this group; private assistant, developer, memory, Channel, profile, and account-wide requests must be handled in a private chat." : "",
     "For group settings, distinguish who can send messages from who can edit group information. Select the setting that matches the user's intended outcome; if the wording does not establish which setting they mean, ask a focused clarification.",
+    context.conversationMemory?.lastClarification
+      ? "Recent clarification in this same chat: the user was asked: " + JSON.stringify(context.conversationMemory.lastClarification.question) + ". Their preceding request was: " + JSON.stringify(context.conversationMemory.lastClarification.prompt) + ". Interpret the current message as a possible answer to that clarification."
+      : "",
+    context.conversationMemory?.lastSuccessfulAction
+      ? "Most recent successful group operation in this same chat: " + context.conversationMemory.lastSuccessfulAction + ". The current request may be a follow-up. Resolve references such as 'open it back', 'undo that', 'lock it again' or 'allow members' against this operation. Do not switch to a different group setting unless the user clearly names it."
+      : "",
     "Only the owner may invoke unrestricted assistant and account actions. Verified group administrators may invoke only group-scoped actions explicitly allowed by the executor. Destructive, membership, privacy, and account actions require confirmation by the executor.",
     "Registry:\n" + catalogue
   ].join("\n");
@@ -399,6 +440,14 @@ export async function classifyWhatsAppIntent(prompt, callAI, context = {}) {
     ? parseModelJson(selectedToolCall.function?.arguments)
     : parseModelJson(typeof response === "string" ? response : response?.content);
   if (!parsed || typeof parsed.action !== "string") return { action: "CHAT", args: {} };
+  const contextualFollowUp = groupScope
+    ? resolveContextualGroupFollowUp(prompt, context.conversationMemory)
+    : null;
+  if (contextualFollowUp) {
+    const args = { ...contextualFollowUp.args };
+    if (groupJid) args.groupJid = groupJid;
+    return { action: contextualFollowUp.action, args, contextualFollowUp: true };
+  }
   if (parsed.action === "CHAT") return { action: "CHAT", args: {} };
   if (parsed.action === "CLARIFY") return { action: "CLARIFY", question: cleanString(parsed.question, 500), args: {} };
   if (!ACTION_BY_ID.has(parsed.action)) return { action: "CHAT", args: {} };
@@ -824,6 +873,13 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
 
 export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUserId, actorId, authorizationScope = "owner", groupContextJid = "", prompt, callAI, recentMessagesById, downloadMedia }) {
   const key = String(actorId || ownerUserId || "owner") + ":" + String(jid);
+  const intentMemoryKey = "whatsapp_agent_context:" + key;
+  let intentMemory = await getSetting(pool, intentMemoryKey, {});
+  if (!intentMemory || !intentMemory.expiresAt || Number(intentMemory.expiresAt) < Date.now()) intentMemory = {};
+  const persistIntentMemory = async patch => {
+    intentMemory = { ...intentMemory, ...patch, updatedAt: Date.now(), expiresAt: Date.now() + 20 * 60 * 1000 };
+    await saveSetting(pool, intentMemoryKey, intentMemory);
+  };
   const pending = pendingConfirmations.get(key);
   const normalizedPrompt = cleanString(prompt, 4000).toLowerCase();
   if (pending && Date.now() - pending.createdAt < 5 * 60 * 1000 && /^(?:confirm|yes,? confirm|go ahead|proceed)$/i.test(normalizedPrompt)) {
@@ -833,6 +889,7 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
       const confirmedArgs = { ...pending.args };
       if (authorizationScope === "group_admin" || authorizationScope === "owner_group") confirmedArgs.groupJid = groupContextJid;
       const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: pending.action, args: confirmedArgs, callAI });
+      if (GROUP_SETTING_INVERSES[pending.action]) await persistIntentMemory({ lastSuccessfulAction: pending.action, lastClarification: null });
       await sendDevoraReply({ sock, jid, msg, callAI, outcome: "success", operation: pending.action, details: { verified_result: result, confirmation: "The user confirmed the pending action and the executor returned successfully." } });
     } catch (error) {
       await sendDevoraReply({ sock, jid, msg, callAI, outcome: "failure", operation: pending.action, details: { error: error?.message || "The WhatsApp operation failed.", confirmation: "The confirmed operation did not complete successfully." } });
@@ -862,7 +919,11 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   }
   let parsed;
   try {
-    parsed = await classifyWhatsAppIntent(contextParts.join("\n"), callAI, { groupJid: groupContextJid, authorizationScope });
+    parsed = await classifyWhatsAppIntent(contextParts.join("\n"), callAI, {
+      groupJid: groupContextJid,
+      authorizationScope,
+      conversationMemory: intentMemory
+    });
   } catch (error) {
     console.error("[DEVORA] WhatsApp intent classification failed:", error?.message || error);
     await sendDevoraReply({ sock, jid, msg, callAI, outcome: "failure", operation: "understand the WhatsApp request", details: { error: error?.message || "Intent classification failed.", result: "No WhatsApp action was executed." } });
@@ -870,6 +931,9 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   }
   if (parsed.action === "CHAT") return false;
   if (parsed.action === "CLARIFY") {
+    await persistIntentMemory({
+      lastClarification: { prompt: cleanString(prompt, 500), question: cleanString(parsed.question, 500) }
+    });
     await sendDevoraReply({ sock, jid, msg, callAI, outcome: "clarification", operation: "clarify the WhatsApp request", details: { model_suggested_question: parsed.question || "The request is ambiguous; ask one focused question." } });
     return true;
   }
@@ -915,6 +979,13 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
     const imageActions = new Set(["group_picture","channel_picture","profile_picture","sticker_create","image_send","status_image","group_status_publish"]);
     const imageBuffer = imageActions.has(action.id) && typeof downloadMedia === "function" ? await downloadMedia() : null;
     const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: action.id, args: parsed.args, callAI, imageBuffer });
+    if (GROUP_SETTING_INVERSES[action.id]) {
+      await persistIntentMemory({
+        lastSuccessfulAction: action.id,
+        lastClarification: null,
+        lastSuccessfulPrompt: cleanString(prompt, 500)
+      });
+    }
     await sendDevoraReply({ sock, jid, msg, callAI, outcome: "success", operation: action.id, details: { verified_result: result } });
   } catch (error) {
     console.error("[DEVORA] WhatsApp action failed:", action.id, error?.message || error);
