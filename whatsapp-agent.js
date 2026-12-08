@@ -481,7 +481,9 @@ async function sendHydraReply({ sock, jid, msg, callAI, outcome, operation, deta
   }
 }
 
-export { resolveParticipantTargets };\n\nexport function listHydraWhatsAppCapabilities() {
+export { resolveParticipantTargets };
+
+export function listHydraWhatsAppCapabilities() {
   return ACTIONS.map(({ id, description, category, native, risk }) => ({ id, description, category, native, risk }));
 }
 
