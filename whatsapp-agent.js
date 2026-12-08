@@ -441,7 +441,7 @@ export async function classifyHydraWhatsAppIntent(prompt, callAI, context = {}) 
     const selected = response && typeof response === "object" ? (response.tool_calls || []).find(call => call?.function?.name === "resolve_whatsapp_intent") : null;
     return selected ? parseModelJson(selected.function?.arguments) : parseModelJson(typeof response === "string" ? response : response?.content);
   };
-  const validDecision = value => Boolean(value && typeof value.action === "string" && (value.action === "CHAT" || value.action === "CLARIFY" || ACTION_BY_ID.has(value.action)) && (value.args === undefined || (value.args && typeof value.args === "object" && !Array.isArray(value.args))));
+  const validDecision = value => Boolean(value && typeof value.action === "string" && (value.action === "CHAT" || value.action === "CLARIFY" || ACTION_BY_ID.has(value.action)) && (value.args && typeof value.args === "object" && !Array.isArray(value.args)));
   let response = await callAI(classifierMessages, { tools: [intentTool], tool_choice: "required", maxTokens: 700 });
   let parsed = readDecision(response);
   if (!validDecision(parsed)) {
