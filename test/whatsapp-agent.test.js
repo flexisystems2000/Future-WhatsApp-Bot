@@ -343,6 +343,56 @@ test("reports per-person participant results and sends invite fallback for priva
   assert.match(sent[0].payload.text, /https:\/\/chat\.whatsapp\.com\/freshInviteCode/);
 });
 
+test("recovers from a transient 408 while adding a participant and verifies membership", async () => {
+  let calls = 0;
+  let metadataCalls = 0;
+  const sock = {
+    groupParticipantsUpdate: async () => {
+      calls++;
+      return [{ status: calls === 1 ? "408" : "200" }];
+    },
+    groupMetadata: async () => {
+      metadataCalls++;
+      return { participants: [] };
+    }
+  };
+  const result = await performParticipantOperation({
+    sock,
+    groupJid: "120363000000000000@g.us",
+    args: { participants: ["2348131872290"] },
+    msg: {},
+    operation: "add",
+    metadata: { participants: [] }
+  });
+  assert.equal(calls, 2);
+  assert.equal(metadataCalls, 2);
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.failed, 0);
+});
+
+test("does not retry a 408 if WhatsApp already added the participant before timing out", async () => {
+  let calls = 0;
+  const target = "2348131872290@s.whatsapp.net";
+  const sock = {
+    groupParticipantsUpdate: async () => {
+      calls++;
+      return [{ status: "408" }];
+    },
+    groupMetadata: async () => ({ participants: [{ id: target }] })
+  };
+  const result = await performParticipantOperation({
+    sock,
+    groupJid: "120363000000000000@g.us",
+    args: { participants: ["2348131872290"] },
+    msg: {},
+    operation: "add",
+    metadata: { participants: [] }
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.failed, 0);
+});
+
 test("does not report a failed removal as successful", async () => {
   const sock = {
     groupParticipantsUpdate: async (_group, [jid], operation) => {
