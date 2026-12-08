@@ -316,7 +316,7 @@ export async function classifyWhatsAppIntent(prompt, callAI, context = {}) {
   if (groupScope && groupJid) {
     // In WhatsApp group language, "lock the group" conventionally means admin-only messaging.
     // Handle short follow-ups deterministically so a previous clarification is not lost.
-    if (/^(?:lock (?:the )?group|lock (?:the )?group to admin(?:s)? only|admin[- ]only|admins only|only admins? can message|only admins? should be able to message|restrict (?:group )?messages to admins?|make (?:the )?group admin[- ]only|close (?:the )?group)$/.test(normalizedPrompt)) {
+    if (/^(?:lock (?:the )?group|lock (?:the )?group to admin(?:s)? only|lock (?:the )?group to only admins? can message|admin[- ]only|admins only|only admins? can message|only admins? should be able to message|restrict (?:group )?messages to admins?|make (?:the )?group admin[- ]only|close (?:the )?group)$/.test(normalizedPrompt)) {
       return { action: "group_announcement_on", args: { groupJid } };
     }
     if (/^(?:lock (?:the )?group info|restrict (?:group )?info|only admins? can edit (?:the )?group info)$/.test(normalizedPrompt)) {
