@@ -379,7 +379,7 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
           .map(normalizeParticipantJid).filter(Boolean).includes(target)
       );
     } catch {
-      return false;
+      return null;
     }
   };
 
@@ -453,8 +453,25 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
         }
       }
 
-      if (!status || status === "200") {
+      if (status === "200") {
         outcomes.succeeded++;
+      } else if (!status && operation === "add") {
+        const membership = await isParticipantPresent(target);
+        if (membership === true) {
+          outcomes.succeeded++;
+        } else {
+          outcomes.failed++;
+          const diagnostic = participantErrorInfo(result);
+          console.error("[HYDRA][ParticipantAdd] Baileys returned no participant status; membership verification did not confirm the add:", JSON.stringify({
+            operation, status: "unknown", group: String(groupJid || "").slice(0, 80),
+            target: maskParticipantTarget(target), membership: membership === null ? "metadata_unavailable" : "not_present",
+            response: diagnostic
+          }));
+          outcomes.details.push(membership === null
+            ? "Baileys returned no success status, and WhatsApp group metadata could not be checked. The member's addition is unconfirmed; HYDRA will not report success."
+            : "Baileys returned no success status, and a fresh group-member check did not find the person. The member was not confirmed as added.");
+          if (diagnostic.response) outcomes.details.push("Baileys response detail: " + diagnostic.response);
+        }
       } else if (operation === "add" && ["401", "403"].includes(status)) {
         try {
           const code = await sock.groupInviteCode(groupJid);
