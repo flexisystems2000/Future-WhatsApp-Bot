@@ -809,7 +809,8 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   }
   if (HIGH_RISK.has(action.id)) {
     pendingConfirmations.set(key, { action: action.id, args: parsed.args, createdAt: Date.now() });
-    await sock.sendMessage(jid, { text: "⚠️ Please confirm this WhatsApp action:\n" + action.description + "\n\nReply with > confirm to proceed, or > cancel to stop. This confirmation expires in 5 minutes." }, { quoted: msg });
+    const confirmationHint = authorizationScope === "group_admin" ? "Tag Alexa again and reply confirm to proceed, or cancel to stop." : "Reply with > confirm to proceed, or > cancel to stop.";
+    await sock.sendMessage(jid, { text: "⚠️ Please confirm this WhatsApp action:\n" + action.description + "\n\n" + confirmationHint + " This confirmation expires in 5 minutes." }, { quoted: msg });
     return true;
   }
   try {
