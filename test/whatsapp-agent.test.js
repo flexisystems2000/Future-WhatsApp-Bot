@@ -302,6 +302,6 @@ test("accepts explicit phone numbers and deduplicates PN/LID aliases for one par
 test("asks for a target instead of inventing one when no participant is identified", async () => {
   await assert.rejects(
     resolveParticipantTargets({ groupMetadata: async () => ({ participants: [] }) }, "120363000000000000@g.us", {}, {}),
-    /Mention the person, reply to their message, or provide their full WhatsApp number/
+    /Mention the person, reply to their message, or provide their full WhatsApp number/i
   );
 });
