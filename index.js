@@ -1258,7 +1258,7 @@ async function startBot() {
       if (isGroup && isTagged && !isFromMe) {
         try {
           if (await isVerifiedGroupAdmin(sock, msg, jid)) {
-            const adminPrompt = String(text || "").replace(/@\\d{7,15}/g, " ").replace(/@alexa\\b/ig, " ").replace(/\\s+/g, " ").trim();
+            const adminPrompt = String(text || "").replace(/@\d{7,15}/g, " ").replace(/@alexa\b/ig, " ").replace(/\s+/g, " ").trim();
             const handled = await handleWhatsAppAgentRequest({
               sock, pool, msg, jid,
               ownerUserId: getPromptUserId(msg,jid),
