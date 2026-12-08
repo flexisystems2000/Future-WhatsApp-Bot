@@ -945,7 +945,7 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
       sock, jid, msg, callAI, outcome: "chat", operation: "WhatsApp assistance",
       details: {
         user_question: cleanString(prompt, 1200),
-        available_capability_areas: [...new Set(ACTIONS.map(item => item.category))]
+        available_capabilities: ACTIONS.map(item => item.id + ": " + item.description)
       },
       requiredInstructions: "Answer the user's WhatsApp-related question naturally and concisely. Explain capabilities or ask one focused question if needed. Do not claim that an operation was executed."
     });
