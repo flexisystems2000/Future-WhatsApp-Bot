@@ -1432,12 +1432,12 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
     // A number written with "+" already has its country code, so no AI call is needed.
     // These go first so they take priority over any model mapping.
     const international = parsed.args.participants
-      .filter(value => typeof value === "string" && /^\\+[1-9][\\d\\s.()-]+$/.test(value.trim()) && !value.includes("(0)"))
-      .map(value => ({ input: value, e164: "+" + value.replace(/\\D/g, ""), country: "international" }));
+      .filter(value => typeof value === "string" && /^\+[1-9][\d\s.()-]+$/.test(value.trim()) && !value.includes("(0)"))
+      .map(value => ({ input: value, e164: "+" + value.replace(/\D/g, ""), country: "international" }));
     parsed.args.normalizedParticipants = [
       ...international,
       ...existingMappings.filter(item => !international.some(entry =>
-        entry.input.replace(/\\D/g, "") === String(item?.input || "").replace(/\\D/g, "")))
+        entry.input.replace(/\D/g, "") === String(item?.input || "").replace(/\D/g, "")))
     ];
     let normalizedPhoneNumbers = normalizeAiParticipantNumbers(parsed.args);
     const suppliedValues = [
