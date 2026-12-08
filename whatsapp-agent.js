@@ -469,7 +469,8 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
         outcomes.failed++;
         const diagnostic = participantErrorInfo(result);
         console.error("[HYDRA][ParticipantOperation] WhatsApp returned a non-success participant status:", JSON.stringify({
-          operation, status, group: String(groupJid || "").slice(0, 80),
+          operation, status, outerStatus: diagnostic.outerStatus, nestedStatus: diagnostic.nestedStatus,
+          group: String(groupJid || "").slice(0, 80),
           target: maskParticipantTarget(target), response: diagnostic
         }));
         if (status === "408") {
