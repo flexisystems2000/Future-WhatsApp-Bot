@@ -318,9 +318,9 @@ function maskParticipantTarget(value) {
 function sanitizeParticipantDiagnostic(value) {
   const text = typeof value === "string" ? value : safeJson(value);
   return String(text || "").slice(0, 900)
-    .replace(/Bearer\\s+[A-Za-z0-9._~+\\/-]+=*/gi, "Bearer [redacted]")
-    .replace(/(?:\\+?\\d[\\d\\s().-]{6,}\\d)/g, "[redacted number]")
-    .replace(/(access[_-]?token|refresh[_-]?token|authorization|password|secret)(\\s*[=:]\\s*)[^,;\\s}]+/gi, "$1$2[redacted]");
+    .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, "Bearer [redacted]")
+    .replace(/(?:\+?\d[\d\s().-]{6,}\d)/g, "[redacted number]")
+    .replace(/(access[_-]?token|refresh[_-]?token|authorization|password|secret)(\s*[=:]\s*)[^,;\s}]+/gi, "$1$2[redacted]");
 }
 
 function participantErrorInfo(errorOrResult) {
