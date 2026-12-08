@@ -362,16 +362,16 @@ export async function resolveParticipantPhoneNumbersWithAI(phoneNumbers, callAI)
   if (!parsed || !Array.isArray(parsed.normalizedParticipants)) {
     throw new Error("The AI did not return a valid phone-number resolution.");
   }
-  const inputDigits = new Set(inputs.map(value => value.replace(/\\D/g, "")));
+  const inputDigits = new Set(inputs.map(value => value.replace(/\D/g, "")));
   const normalizedParticipants = [];
   for (const item of parsed.normalizedParticipants) {
     if (!item || typeof item !== "object") continue;
     const input = String(item.input || "");
-    const digits = input.replace(/\\D/g, "");
+    const digits = input.replace(/\D/g, "");
     const e164 = String(item.e164 || "").trim();
     const country = String(item.country || "").trim();
-    if (!inputDigits.has(digits) || !/^\\+[1-9]\\d{7,14}$/.test(e164) || !country) continue;
-    if (!normalizedParticipants.some(entry => entry.input.replace(/\\D/g, "") === digits)) {
+    if (!inputDigits.has(digits) || !/^\+[1-9]\d{7,14}$/.test(e164) || !country) continue;
+    if (!normalizedParticipants.some(entry => entry.input.replace(/\D/g, "") === digits)) {
       normalizedParticipants.push({ input, e164, country });
     }
   }
