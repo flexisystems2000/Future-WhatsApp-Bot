@@ -429,10 +429,9 @@ async function resolveParticipantTargets(sock, groupJid, args = {}, msg = {}, me
     quoted?.participant,
     info.participantAlt
   ].filter(Boolean);
-  // The AI country resolver stores validated E.164 mappings on args.
-  // Apply those mappings here before constructing WhatsApp PN JIDs. Previously
-  // the resolver ran successfully, but this direct path discarded its output
-  // and sent national-format digits (for example 0813...) to WhatsApp.
+  // Apply the AI's validated E.164 mapping before constructing a PN JID.
+  // The group metadata is also required: WhatsApp groups can be PN- or
+  // LID-addressed, and the participant JID must match that group's mode.
   const normalizedPhoneByInput = new Map(
     normalizeAiParticipantNumbers(args).map(item => [item.inputDigits, item.e164Digits])
   );
@@ -447,38 +446,31 @@ async function resolveParticipantTargets(sock, groupJid, args = {}, msg = {}, me
     return normalizeParticipantJid(value);
   };
 
-  // Keep JARVIS's direct native add path (no onWhatsApp preflight), but use
-  // the AI-resolved international number rather than the original local form.
-  const directPhoneTargets = [...new Set(rawCandidates
-    .filter(value => typeof value === "string" && !value.includes("@"))
-    .map(normalizeCandidate)
-    .filter(Boolean))];
-  const hasNonPhoneCandidate = rawCandidates.some(value =>
-    typeof value !== "string" || value.includes("@")
-  );
-  if (directPhoneTargets.length && !hasNonPhoneCandidate) return directPhoneTargets;
-
-  // Apply the same E.164 mapping when phone numbers appear alongside mentions,
-  // quoted senders, or explicit JIDs.
   const unique = [...new Set(rawCandidates.map(normalizeCandidate).filter(Boolean))];
   if (!unique.length) throw new Error("I couldn't identify the person. Mention them, reply to their message, or provide their full WhatsApp number.");
 
   const groupMetadata = metadata || await sock.groupMetadata(groupJid);
   const participants = groupMetadata?.participants || [];
+  const addressingMode = String(groupMetadata?.addressingMode || "pn").toLowerCase();
+  const preferLid = addressingMode === "lid";
   const resolved = [];
 
   for (const candidate of unique) {
     const identityJids = await resolveParticipantIdentityJids(sock, candidate);
     const identities = new Set(identityJids);
-    const phoneJid = identityJids.find(value => value.endsWith("@s.whatsapp.net")) || "";
     const match = participants.find(participant => participantMatchesIdentity(participant, identities));
-    const matchedPhone = match
-      ? [match.phoneNumber, match.id, match.jid, match.lid].map(normalizeParticipantJid)
-          .find(value => value.endsWith("@s.whatsapp.net"))
-      : "";
-    const target = matchedPhone || phoneJid || (match
-      ? normalizeParticipantJid(match.id || match.jid || match.lid)
-      : candidate);
+    // Group metadata can carry both aliases even when the local LID mapping
+    // cache has not yet been populated. Include all aliases from the match.
+    const participantAliases = match
+      ? [match.id, match.jid, match.lid, match.phoneNumber].map(normalizeParticipantJid).filter(Boolean)
+      : [];
+    const availableIdentities = [...new Set([...identityJids, ...participantAliases])];
+    const preferredSuffix = preferLid ? "@lid" : "@s.whatsapp.net";
+    const target = availableIdentities.find(value => value.endsWith(preferredSuffix))
+      || (preferLid ? "" : candidate);
+    if (!target && preferLid) {
+      throw new Error("This group uses WhatsApp LID addressing, but I couldn't resolve a LID for one of the supplied phone numbers. I haven't sent an add request with the wrong address.");
+    }
     if (target && !resolved.includes(target)) resolved.push(target);
   }
   return resolved;
@@ -570,6 +562,7 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
       console.info("[HYDRA][ParticipantOperation] Submitting native WhatsApp request:", JSON.stringify({
         operation,
         group: String(groupJid || "").slice(0, 80),
+        groupAddressingMode: String(metadata?.addressingMode || "pn-default").toLowerCase(),
         target: maskParticipantTarget(target),
         participantAddressing: target.endsWith("@lid") ? "lid" : target.endsWith("@s.whatsapp.net") ? "phone-number" : "other",
         socketReadyState
