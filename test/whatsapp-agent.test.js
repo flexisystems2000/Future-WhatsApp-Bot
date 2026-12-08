@@ -469,3 +469,75 @@ test("preserves structured details from thrown WhatsApp HTTP 400 errors", async 
   assert.match(result.details.join(" "), /HTTP 400/i);
   assert.match(result.details.join(" "), /group participant rejected/i);
 });
+
+
+test("recognises nested WhatsApp participant error 408 inside an outer HTTP 400 and does not report a false add success", async () => {
+  let calls = 0;
+  let metadataCalls = 0;
+  const nestedTimeout = {
+    status: "400",
+    response: JSON.stringify({
+      tag: "participant",
+      attrs: {
+        jid: "123456789@lid",
+        error: "408",
+        phone_number: "2348131872290@s.whatsapp.net"
+      }
+    })
+  };
+  const sock = {
+    groupParticipantsUpdate: async () => {
+      calls++;
+      return [calls === 1 ? nestedTimeout : nestedTimeout];
+    },
+    groupMetadata: async () => {
+      metadataCalls++;
+      return { participants: [] };
+    }
+  };
+  const result = await performParticipantOperation({
+    sock,
+    groupJid: "120363000000000000@g.us",
+    args: { participants: ["2348131872290"] },
+    msg: {},
+    operation: "add",
+    metadata: { participants: [] }
+  });
+  assert.equal(calls, 2, "nested 408 should trigger one guarded retry");
+  assert.equal(metadataCalls, 3, "membership must be checked before and after retry");
+  assert.equal(result.succeeded, 0);
+  assert.equal(result.failed, 1);
+  assert.match(result.details.join(" "), /timed out/i);
+});
+
+test("does not let participant operation result objects get treated as unconditional success", async () => {
+  const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
+  assert.match(source, /const participantResult = result && typeof result === "object" \? result\.participantOperation : null/);
+  assert.match(source, /participantResult\.failed > 0/);
+  assert.match(source, /outcome: operationOutcome/);
+  assert.doesNotMatch(source, /outcome: "success", operation: action\.id, details: \{ verified_result: result \}/);
+});
+
+
+test("does not treat a missing Baileys add status as success unless fresh group metadata confirms membership", async () => {
+  let metadataCalls = 0;
+  const sock = {
+    groupParticipantsUpdate: async () => [{ jid: "2349012711764@s.whatsapp.net" }],
+    groupMetadata: async () => {
+      metadataCalls++;
+      return { participants: [] };
+    }
+  };
+  const result = await performParticipantOperation({
+    sock,
+    groupJid: "120363000000000000@g.us",
+    args: { participants: ["09012711764"] },
+    msg: {},
+    operation: "add",
+    metadata: { participants: [] }
+  });
+  assert.equal(metadataCalls, 1);
+  assert.equal(result.succeeded, 0);
+  assert.equal(result.failed, 1);
+  assert.match(result.details.join(" "), /no success status/i);
+});
