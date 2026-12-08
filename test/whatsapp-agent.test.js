@@ -306,6 +306,26 @@ test("accepts explicit phone numbers and deduplicates PN/LID aliases for one par
   assert.deepEqual(targets, ["2348012345678@s.whatsapp.net"]);
 });
 
+test("accepts AI-normalized international participant numbers only when they match the supplied input", async () => {
+  const { normalizeAiParticipantNumbers } = await import("../whatsapp-agent.js");
+  assert.deepEqual(normalizeAiParticipantNumbers({
+    participants: ["09012711764"],
+    normalizedParticipants: [{ input: "09012711764", e164: "+2349012711764", country: "Nigeria" }]
+  }), [{ inputDigits: "09012711764", e164Digits: "2349012711764" }]);
+  assert.deepEqual(normalizeAiParticipantNumbers({
+    participants: ["0241234567"],
+    normalizedParticipants: [{ input: "0241234567", e164: "+233241234567", country: "Ghana" }]
+  }), [{ inputDigits: "0241234567", e164Digits: "233241234567" }]);
+  assert.deepEqual(normalizeAiParticipantNumbers({
+    participants: ["09012711764"],
+    normalizedParticipants: [{ input: "08000000000", e164: "+2348000000000", country: "Nigeria" }]
+  }), []);
+  assert.deepEqual(normalizeAiParticipantNumbers({
+    participants: ["09012711764"],
+    normalizedParticipants: [{ input: "09012711764", e164: "2349012711764", country: "Nigeria" }]
+  }), []);
+});
+
 test("asks for a target instead of inventing one when no participant is identified", async () => {
   await assert.rejects(
     resolveParticipantTargets({ groupMetadata: async () => ({ participants: [] }) }, "120363000000000000@g.us", {}, {}),
