@@ -274,9 +274,9 @@ export function extractExplicitPhoneNumbers(text = "") {
   const pattern = /(?<![\w@])(?:\+?\d[\d\s().-]{6,}\d)(?![\w@])/g;
   for (const match of source.matchAll(pattern)) {
     const value = match[0].trim().replace(/\s+/g, " ");
-    const digits = value.replace(/\\D/g, "");
+    const digits = value.replace(/\D/g, "");
     if (digits.length < 8 || digits.length > 15) continue;
-    if (!found.some(item => item.replace(/\\D/g, "") === digits)) found.push(value);
+    if (!found.some(item => item.replace(/\D/g, "") === digits)) found.push(value);
   }
   return found;
 }
