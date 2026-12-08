@@ -267,6 +267,35 @@ function normalizeParticipantJid(value) {
   return jid ? jid.replace(/:[0-9]+@/, "@") : "";
 }
 
+export async function resolveParticipantIdentityJids(sock, value) {
+  const jid = normalizeParticipantJid(value);
+  if (!jid) return [];
+  const identities = new Set([jid]);
+  const mapper = sock?.signalRepository?.lidMapping;
+  try {
+    if (jid.endsWith("@lid") && typeof mapper?.getPNsForLIDs === "function") {
+      const mapped = await mapper.getPNsForLIDs([jid]);
+      const phoneJid = normalizeParticipantJid(mapped?.[0]?.pn);
+      if (phoneJid) identities.add(phoneJid);
+    } else if (jid.endsWith("@s.whatsapp.net") && typeof mapper?.getLIDsForPNs === "function") {
+      const mapped = await mapper.getLIDsForPNs([jid]);
+      const lidJid = normalizeParticipantJid(mapped?.[0]?.lid);
+      if (lidJid) identities.add(lidJid);
+    }
+  } catch (error) {
+    console.warn("[HYDRA][LIDMapping] Could not resolve participant identity:", error?.message || error);
+  }
+  return [...identities];
+}
+
+export function participantMatchesIdentity(participant, identities) {
+  const identitySet = identities instanceof Set ? identities : new Set(identities || []);
+  return [participant?.id, participant?.jid, participant?.lid, participant?.phoneNumber]
+    .map(normalizeParticipantJid)
+    .filter(Boolean)
+    .some(value => identitySet.has(value));
+}
+
 export function extractExplicitPhoneNumbers(text = "") {
   const source = String(text || "").slice(0, 4000);
   const found = [];
@@ -384,20 +413,13 @@ async function resolveParticipantTargets(sock, groupJid, args = {}, msg = {}, me
 
   const groupMetadata = metadata || await sock.groupMetadata(groupJid);
   const participants = groupMetadata?.participants || [];
-  const mapper = sock?.signalRepository?.lidMapping;
   const resolved = [];
 
   for (const candidate of unique) {
-    let phoneJid = "";
-    if (candidate.endsWith("@lid") && mapper?.getPNForLID) {
-      try { phoneJid = normalizeParticipantJid(await mapper.getPNForLID(candidate)); } catch {}
-    }
-    const identities = new Set([candidate, phoneJid].filter(Boolean));
-    const match = participants.find(participant => {
-      const fields = [participant?.id, participant?.jid, participant?.lid, participant?.phoneNumber]
-        .map(normalizeParticipantJid).filter(Boolean);
-      return fields.some(value => identities.has(value));
-    });
+    const identityJids = await resolveParticipantIdentityJids(sock, candidate);
+    const identities = new Set(identityJids);
+    const phoneJid = identityJids.find(value => value.endsWith("@s.whatsapp.net")) || "";
+    const match = participants.find(participant => participantMatchesIdentity(participant, identities));
     const matchedPhone = match
       ? [match.phoneNumber, match.id, match.jid, match.lid].map(normalizeParticipantJid)
           .find(value => value.endsWith("@s.whatsapp.net"))
@@ -474,9 +496,9 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
   const isParticipantPresent = async target => {
     try {
       const fresh = await sock.groupMetadata(groupJid);
+      const identities = new Set(await resolveParticipantIdentityJids(sock, target));
       return (fresh?.participants || []).some(participant =>
-        [participant?.id, participant?.jid, participant?.lid, participant?.phoneNumber]
-          .map(normalizeParticipantJid).filter(Boolean).includes(target)
+        participantMatchesIdentity(participant, identities)
       );
     } catch {
       return null;
