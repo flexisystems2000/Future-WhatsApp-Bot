@@ -1018,7 +1018,6 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
     const imageBuffer = imageActions.has(action.id) && typeof downloadMedia === "function" ? await downloadMedia() : null;
     const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: action.id, args: parsed.args, callAI, imageBuffer });
     await persistIntentMemory({ recentTurns: [...(Array.isArray(intentMemory.recentTurns) ? intentMemory.recentTurns : []), { user: cleanString(prompt, 700), assistant: "Completed " + action.id + ".", action: action.id }].slice(-8) });
-    await persistIntentMemory({ recentTurns: [...(Array.isArray(intentMemory.recentTurns) ? intentMemory.recentTurns : []), { user: cleanString(prompt, 700), assistant: "Completed " + action.id + ".", action: action.id }].slice(-8) });
     if (GROUP_SETTING_INVERSES[action.id]) {
       await persistIntentMemory({
         lastSuccessfulAction: action.id,
