@@ -33,6 +33,7 @@ async function hydraGroqFallback(messages, options) {
         messages,
         temperature: options.temperature ?? 0,
         max_tokens: options.maxTokens ?? 450,
+        ...(HYDRA_GROQ_MODEL.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : {}),
         ...(Array.isArray(options.tools) && options.tools.length
           ? { tools: options.tools, tool_choice: options.tool_choice || "auto" } : {}),
         ...(options.response_format ? { response_format: options.response_format } : {})
@@ -40,7 +41,13 @@ async function hydraGroqFallback(messages, options) {
       currentHydraGroqKeyIndex = (index + 1) % hydraGroqKeys.length;
       console.log("[HYDRA] WhatsApp request completed through HYDRA primary Groq model (" + HYDRA_GROQ_MODEL + ").");
       return completion;
-    } catch (error) { lastError = error; }
+    } catch (error) {
+      lastError = error;
+      if (error?.error?.failed_generation !== undefined) {
+        // Length only: the generation itself can contain phone numbers.
+        console.error("[HYDRA] Groq JSON validation failed; generated characters:", String(error.error.failed_generation).length);
+      }
+    }
   }
   throw lastError || new Error("All configured HYDRA fallback requests failed.");
 }
