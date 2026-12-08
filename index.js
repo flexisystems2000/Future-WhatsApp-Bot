@@ -233,6 +233,7 @@ async function isVerifiedGroupAdmin(sock, msg, groupJid) {
 // xKiro handles normal conversations; Groq handles advanced reasoning and vision.
 const xkiroApiKey = (process.env.XKIRO_API_KEY || "").trim();
 const XKIRO_CHAT_MODEL = process.env.XKIRO_CHAT_MODEL || "qwen/qwen3.8-omni-flash:free";
+const XKIRO_INTENT_MODEL = process.env.XKIRO_INTENT_MODEL || "cohere/command-a-reasoning";
 const groqApiKeys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || "").split(",").map(k => k.trim()).filter(Boolean);
 const GROQ_REASONING_MODEL = process.env.GROQ_REASONING_MODEL || "openai/gpt-oss-120b";
 const GROQ_VISION_MODEL = process.env.GROQ_VISION_MODEL || "qwen/qwen3.8-27b";
@@ -312,7 +313,7 @@ async function classifyOwnerPrompt(prompt) {
   }
 }
 
-async function createAICompletion(messages, { vision = false, reasoning = false, maxTokens = 500, temperature = 0.7 } = {}) {
+async function createAICompletion(messages, { vision = false, reasoning = false, maxTokens = 500, temperature = 0.7, model: modelOverride, tools, tool_choice } = {}) {
   const useGroq = vision || reasoning;
   if (useGroq && !groqApiKeys.length) {
     throw new Error("AI providers are not configured. Add GROQ_API_KEY (or GROQ_API_KEYS) to Render for reasoning and vision.");
@@ -321,7 +322,7 @@ async function createAICompletion(messages, { vision = false, reasoning = false,
     throw new Error("AI providers are not configured. Add XKIRO_API_KEY to Render for normal conversations.");
   }
 
-  const model = vision ? GROQ_VISION_MODEL : reasoning ? GROQ_REASONING_MODEL : XKIRO_CHAT_MODEL;
+  const model = vision ? GROQ_VISION_MODEL : reasoning ? GROQ_REASONING_MODEL : (modelOverride || XKIRO_CHAT_MODEL);
   const baseURL = useGroq ? "https://api.groq.com/openai/v1" : "https://api.xkiro.com/v1";
   const keys = useGroq ? groqApiKeys : [xkiroApiKey];
   let lastError;
@@ -333,6 +334,7 @@ async function createAICompletion(messages, { vision = false, reasoning = false,
         model,
         messages,
         ...(useGroq && !vision ? { temperature, reasoning_effort: "high", include_reasoning: false } : {}),
+        ...(Array.isArray(tools) && tools.length ? { tools, tool_choice: tool_choice || "auto" } : {}),
         max_tokens: maxTokens
       });
       if (useGroq) currentGroqKeyIndex = (index + 1) % keys.length;
@@ -1057,9 +1059,16 @@ async function startBot() {
                 for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
                 return buffer;
               },
-              callAI: async messages => {
-                const completion = await createAICompletion(messages, { maxTokens: 450, temperature: 0 });
-                return completion.choices?.[0]?.message?.content || "";
+              callAI: async (messages, options = {}) => {
+                const completion = await createAICompletion(messages, {
+                  maxTokens: 450,
+                  temperature: 0,
+                  model: options.model === "cohere/command-a-reasoning" ? XKIRO_INTENT_MODEL : options.model,
+                  tools: options.tools,
+                  tool_choice: options.tool_choice
+                });
+                const responseMessage = completion.choices?.[0]?.message;
+                return options.tools?.length ? responseMessage : responseMessage?.content || "";
               }
             });
             if (!handled) await sock.sendMessage(jid,{text:"I can handle WhatsApp group actions here. Use a private chat with > for general questions, memory, integrations or developer tasks."},{quoted:msg});
@@ -1093,9 +1102,16 @@ async function startBot() {
               ownerUserId: getPromptUserId(msg, jid),
               prompt: ownerPrompt,
               recentMessagesById,
-              callAI: async messages => {
-                const completion = await createAICompletion(messages, { maxTokens: 450, temperature: 0 });
-                return completion.choices?.[0]?.message?.content || "";
+              callAI: async (messages, options = {}) => {
+                const completion = await createAICompletion(messages, {
+                  maxTokens: 450,
+                  temperature: 0,
+                  model: options.model === "cohere/command-a-reasoning" ? XKIRO_INTENT_MODEL : options.model,
+                  tools: options.tools,
+                  tool_choice: options.tool_choice
+                });
+                const responseMessage = completion.choices?.[0]?.message;
+                return options.tools?.length ? responseMessage : responseMessage?.content || "";
               }
             });
             if (confirmationHandled) continue;
@@ -1129,9 +1145,16 @@ async function startBot() {
                 for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
                 return buffer;
               },
-              callAI: async messages => {
-                const completion = await createAICompletion(messages, { maxTokens: 450, temperature: 0 });
-                return completion.choices?.[0]?.message?.content || "";
+              callAI: async (messages, options = {}) => {
+                const completion = await createAICompletion(messages, {
+                  maxTokens: 450,
+                  temperature: 0,
+                  model: options.model === "cohere/command-a-reasoning" ? XKIRO_INTENT_MODEL : options.model,
+                  tools: options.tools,
+                  tool_choice: options.tool_choice
+                });
+                const responseMessage = completion.choices?.[0]?.message;
+                return options.tools?.length ? responseMessage : responseMessage?.content || "";
               }
             });
             if (handled) continue;
@@ -1275,9 +1298,16 @@ async function startBot() {
                 for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
                 return buffer;
               },
-              callAI: async messages => {
-                const completion = await createAICompletion(messages, { maxTokens: 450, temperature: 0 });
-                return completion.choices?.[0]?.message?.content || "";
+              callAI: async (messages, options = {}) => {
+                const completion = await createAICompletion(messages, {
+                  maxTokens: 450,
+                  temperature: 0,
+                  model: options.model === "cohere/command-a-reasoning" ? XKIRO_INTENT_MODEL : options.model,
+                  tools: options.tools,
+                  tool_choice: options.tool_choice
+                });
+                const responseMessage = completion.choices?.[0]?.message;
+                return options.tools?.length ? responseMessage : responseMessage?.content || "";
               }
             });
             if (handled) continue;
