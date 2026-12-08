@@ -16,7 +16,9 @@ export function hasExplicitDevelopmentAction(prompt) {
 export function isExplicitWhatsAppRequest(prompt) {
   const value = String(prompt || "").trim().toLowerCase();
   if (!value || hasExplicitDevelopmentAction(value)) return false;
-  const domain = /\b(?:whatsapp|group|group chat|group messages|group settings|group admin|channel|status|poll|quiz|sticker|contact card|message reaction|moderation|smart reactions|profile|blocklist)\b/i.test(value);
+  const explicitWhatsAppContext = /\b(?:whatsapp|channel|group chat|group messages|group settings|group admin|group status|group poll|group event|group invite|group members?|group participants?|status privacy|status update)\b/i.test(value);
+  if (/\b(?:devora|developer|mission|task|repository|repo|codebase|github|source code)\b/i.test(value) && !explicitWhatsAppContext) return false;
+  const domain = explicitWhatsAppContext || /\b(?:group|poll|quiz|sticker|contact card|message reaction|moderation|smart reactions|profile|blocklist)\b/i.test(value);
   const actionOrCapability = /\b(?:lock|unlock|open|reopen|close|restrict|allow|admin[- ]only|add|remove|promote|demote|invite|join|leave|create|send|publish|post|delete|edit|pin|unpin|react|command|commands|execute|manage|handle|support|work|perform|enable|disable|turn on|turn off|approve|reject|list|show|get|fetch|change|update|stop|mute|unmute|block|unblock)\b/i.test(value);
   const asksWhatsAppCapability = /\bwhatsapp\b/i.test(value) &&
     /\b(?:can you|could you|do you|are you able|what can|how do|execute|run|handle|support|commands?|operations?)\b/i.test(value);
