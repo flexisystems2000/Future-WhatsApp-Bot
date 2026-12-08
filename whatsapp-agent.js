@@ -564,31 +564,37 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
       } else {
         outcomes.failed++;
         const diagnostic = participantErrorInfo(result);
+        // Trust a parsed nested WhatsApp status over the wrapper's outer HTTP
+        // status. Baileys can wrap a participant 408 timeout in an HTTP 400.
+        const effectiveStatus = diagnostic.status || status;
         console.error("[HYDRA][ParticipantOperation] WhatsApp returned a non-success participant status:", JSON.stringify({
-          operation, status, outerStatus: diagnostic.outerStatus, nestedStatus: diagnostic.nestedStatus,
+          operation, status: effectiveStatus, outerStatus: diagnostic.outerStatus, nestedStatus: diagnostic.nestedStatus,
           group: String(groupJid || "").slice(0, 80),
           target: maskParticipantTarget(target), response: diagnostic
         }));
-        if (status === "408") {
-          outcomes.details.push("WhatsApp timed out twice. I checked the group and could not confirm that the member was added; try again later.");
-        } else if (status === "400") {
-          outcomes.details.push("WhatsApp rejected the participant request with HTTP 400. The number was already supplied and resolved; do not ask the user to repeat it. Check the captured server diagnostic for the precise rejection reason.");
+        if (effectiveStatus === "408") {
+          outcomes.details.push("WhatsApp timed out. I checked the group and could not confirm that the member was added; try again later.");
+        } else if (effectiveStatus === "400") {
+          outcomes.details.push("WhatsApp returned HTTP 400, but its response did not establish the precise rejection reason. The participant was not confirmed as added.");
           if (diagnostic.response) outcomes.details.push("WhatsApp response detail: " + diagnostic.response);
         } else {
-          outcomes.details.push("WhatsApp returned status " + (status || "unknown") + (diagnostic.response ? ": " + diagnostic.response : "."));
+          outcomes.details.push("WhatsApp returned status " + (effectiveStatus || "unknown") + (diagnostic.response ? ": " + diagnostic.response : "."));
         }
       }
     } catch (error) {
       outcomes.failed++;
       const diagnostic = participantErrorInfo(error);
+      const effectiveStatus = diagnostic.status || "unknown";
       console.error("[HYDRA][ParticipantOperation] Participant operation failed:", JSON.stringify({
-        operation, status: diagnostic.status || "unknown",
+        operation, status: effectiveStatus,
         group: String(groupJid || "").slice(0, 80),
         target: maskParticipantTarget(target), error: diagnostic
       }));
-      outcomes.details.push(diagnostic.status === "400"
-        ? "WhatsApp rejected the supplied participant with HTTP 400. The number was already provided; do not ask the user to repeat it. Check the server diagnostic for the exact rejection reason."
-        : String(diagnostic.message || "WhatsApp rejected the participant operation.").slice(0, 180));
+      outcomes.details.push(effectiveStatus === "408"
+        ? "WhatsApp timed out and the participant addition could not be confirmed. Try again later."
+        : effectiveStatus === "400"
+          ? "WhatsApp returned HTTP 400, but its response did not establish the precise rejection reason. The participant was not confirmed as added."
+          : String(diagnostic.message || "WhatsApp rejected the participant operation.").slice(0, 180));
       if (diagnostic.response) outcomes.details.push("WhatsApp response detail: " + diagnostic.response);
     }
     if (targets.length > 1) await new Promise(resolve => setTimeout(resolve, 600));

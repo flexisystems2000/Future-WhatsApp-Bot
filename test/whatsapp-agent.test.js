@@ -533,6 +533,7 @@ test("recognises nested WhatsApp participant error 408 inside an outer HTTP 400 
   assert.equal(result.succeeded, 0);
   assert.equal(result.failed, 1);
   assert.match(result.details.join(" "), /timed out/i);
+  assert.doesNotMatch(result.details.join(" "), /already supplied and resolved/i);
 });
 
 test("does not let participant operation result objects get treated as unconditional success", async () => {
