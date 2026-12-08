@@ -96,10 +96,11 @@ test("limits tagged group administrators to group-scoped WhatsApp actions", () =
   assert.equal(isGroupAdminActionAllowed("contact_block"), false);
 });
 
-test("does not require confirmation for adding members but retains confirmation for destructive participant actions", async () => {
+test("executes destructive group actions without bot confirmation while preserving message-delete handling", async () => {
   const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
-  assert.match(source, /HIGH_RISK\.has\(action\.id\) && action\.id !== "group_add_members"/);
+  assert.doesNotMatch(source, /pendingConfirmations|HIGH_RISK|confirmation_required|confirm to proceed/);
   assert.match(source, /case "message_delete":[\s\S]*?sock\.sendMessage\(deleteChat, \{ delete: deleteKey \}\)/);
+  assert.match(source, /Verified group administrators may invoke only group-scoped actions/);
 });
 
 test("includes current group context and verified-admin scope in intent classification", async () => {
@@ -179,10 +180,9 @@ test("does not invent a hardcoded reply when HYDRA response generation fails", a
   );
 });
 
-test("uses HYDRA identity and AI-generated response handling for confirmations, errors and moderation", async () => {
+test("uses HYDRA identity and AI-generated response handling for errors and moderation", async () => {
   const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
   assert.match(source, /You are HYDRA, the WhatsApp operations agent and intent classifier/);
-  assert.match(source, /outcome: "confirmation_required"/);
   assert.match(source, /outcome: "failure"/);
   assert.match(source, /outcome: "moderation_warning"/);
   assert.match(source, /outcome: "moderation_removal"/);
