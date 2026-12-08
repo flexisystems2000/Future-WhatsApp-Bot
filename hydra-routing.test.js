@@ -21,5 +21,7 @@ test("keeps actual software development tasks with DEVORA", () => {
 
 test("does not force ordinary chat into either specialist agent", () => {
   assert.equal(detectOwnerAgentRoute("are you online"), null);
+  assert.equal(detectOwnerAgentRoute("show my DEVORA task status"), null);
+  assert.equal(detectOwnerAgentRoute("show the WhatsApp group status"), "hydra");
   assert.equal(isExplicitWhatsAppRequest("hello"), false);
 });
