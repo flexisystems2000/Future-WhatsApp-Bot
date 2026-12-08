@@ -988,12 +988,32 @@ async function startBot() {
       const bodyType = getMessageType(msg);
       console.log(`[WhatsApp] Processing message: fromMe=${Boolean(isFromMe)} bodyType=${bodyType} textPresent=${Boolean(text)} textLength=${text.length}`);
 
+      const jasperMediaNode = messageContent?.documentMessage || messageContent?.imageMessage ||
+        messageContent?.videoMessage || messageContent?.audioMessage || null;
+      const jasperMediaType = messageContent?.documentMessage ? "document" :
+        messageContent?.imageMessage ? "image" : messageContent?.videoMessage ? "video" :
+        messageContent?.audioMessage ? "audio" : null;
+      const downloadJasperMedia = async () => {
+        if (!jasperMediaNode || !jasperMediaType) return null;
+        const stream = await downloadContentFromMessage(jasperMediaNode,jasperMediaType);
+        let buffer = Buffer.alloc(0);
+        for await (const chunk of stream) {
+          buffer = Buffer.concat([buffer,chunk]);
+          if (buffer.length > 10 * 1024 * 1024) throw new Error("JASPER file uploads are limited to 10 MB.");
+        }
+        return {
+          buffer,
+          fileName:jasperMediaNode.fileName || ("whatsapp-upload" + (jasperMediaType === "image" ? ".jpg" : jasperMediaType === "video" ? ".mp4" : jasperMediaType === "audio" ? ".ogg" : ".bin")),
+          mimeType:jasperMediaNode.mimetype || "application/octet-stream"
+        };
+      };
+
       // JASPER is available to every user in private chats. Its integrations are
       // account-scoped, and the integration manager enforces private OAuth flows.
       if (!isFromMe && !isGroup && text) {
         const jasperUserId = getPromptUserId(msg,jid);
         if (await handlePendingJasperAction({pool,sock,msg,text,jid,ownerUserId:jasperUserId})) continue;
-        if (await handleJasperRequest({pool,sock,msg,text,jid,ownerUserId:jasperUserId})) continue;
+        if (await handleJasperRequest({pool,sock,msg,text,jid,ownerUserId:jasperUserId,downloadMedia:downloadJasperMedia,attachmentAvailable:Boolean(jasperMediaNode)})) continue;
         if (/^\\.integrations(?:\\s|$)/i.test(text.trim())) {
           await handleIntegrationsCommand({pool,sock,msg,text,jid,ownerUserId:jasperUserId});
           continue;
@@ -1097,7 +1117,7 @@ async function startBot() {
           // JASPER productivity requests and confirmations stay isolated from HYDRA.
           const jasperOwnerId = getPromptUserId(msg,jid);
           if (await handlePendingJasperAction({pool,sock,msg,text:ownerPrompt,jid,ownerUserId:jasperOwnerId})) continue;
-          if (await handleJasperRequest({pool,sock,msg,text:ownerPrompt,jid,ownerUserId:jasperOwnerId})) continue;
+          if (await handleJasperRequest({pool,sock,msg,text:ownerPrompt,jid,ownerUserId:jasperOwnerId,downloadMedia:downloadJasperMedia,attachmentAvailable:Boolean(jasperMediaNode)})) continue;
 
           // Pending WhatsApp action confirmations are consumed before general intent routing.
           if (/^(?:confirm|yes,? confirm|go ahead|proceed|cancel|no|stop)$/i.test(ownerPrompt.trim())) {
