@@ -361,7 +361,11 @@ export async function resolveParticipantPhoneNumbersWithAI(phoneNumbers, callAI)
     { role: "user", content: JSON.stringify({ phoneNumbers: inputs }) }
   ];
 
-  const response = await callAI(messages, { maxTokens: 500, temperature: 0 });
+  const response = await callAI(messages, {
+    maxTokens: 500,
+    temperature: 0,
+    response_format: { type: "json_object" }
+  });
   const raw = typeof response === "string" ? response : response?.content;
   const parsed = parseModelJson(raw);
   if (!parsed || !Array.isArray(parsed.normalizedParticipants)) {
