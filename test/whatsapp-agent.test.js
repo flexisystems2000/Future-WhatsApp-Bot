@@ -608,6 +608,7 @@ test("asks the AI to infer country using plain JSON output without forced tool c
   assert.match(captured.messages[0].content, /Return ONLY one valid JSON object/);
   assert.equal(captured.options.tool_choice, undefined);
   assert.equal(captured.options.tools, undefined);
+  assert.deepEqual(captured.options.response_format, { type: "json_object" });
 });
 
 test("uses the AI's own clarification when a participant number is genuinely ambiguous", async () => {
