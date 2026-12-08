@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { toGeminiRequest, toOpenAICompatibleResponse } from "./whatsapp-ai.js";
+import { toGeminiRequest, toOpenAICompatibleResponse } from "./whatsapp-ai-utils.js";
 
 test("converts system and conversation messages into Gemini contents", () => {
   const request = toGeminiRequest([
