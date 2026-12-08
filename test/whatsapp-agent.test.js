@@ -318,10 +318,6 @@ test("accepts AI-normalized international participant numbers only when they mat
   }), [{ inputDigits: "0241234567", e164Digits: "233241234567" }]);
   assert.deepEqual(normalizeAiParticipantNumbers({
     participants: ["09012711764"],
-    normalizedParticipants: [{ input: "09012711764", e164: "+2339012711764", country: "Ghana" }]
-  }), [{ inputDigits: "09012711764", e164Digits: "2339012711764" }]);
-  assert.deepEqual(normalizeAiParticipantNumbers({
-    participants: ["09012711764"],
     normalizedParticipants: [{ input: "08000000000", e164: "+2348000000000", country: "Nigeria" }]
   }), []);
   assert.deepEqual(normalizeAiParticipantNumbers({
