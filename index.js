@@ -1,5 +1,6 @@
 import makeWASocket, { initAuthCreds, proto, DisconnectReason, downloadContentFromMessage } from "@flexisystems/baileys";
 import OpenAI from "openai";
+import { createWhatsAppAICompletion } from "./whatsapp-ai.js";
 import { init as initPuter } from "@heyputer/puter.js/src/init.cjs";
 import express from "express";
 import pino from "pino";
@@ -346,6 +347,18 @@ async function createAICompletion(messages, { vision = false, reasoning = false,
     }
   }
   throw lastError || new Error(`All configured ${useGroq ? "Groq" : "xKiro"} requests failed.`);
+}
+
+
+async function callWhatsAppAI(messages, options = {}) {
+  const completion = await createWhatsAppAICompletion(messages, {
+    maxTokens: options.maxTokens ?? 450,
+    temperature: options.temperature ?? 0,
+    tools: options.tools,
+    tool_choice: options.tool_choice
+  });
+  const responseMessage = completion.choices?.[0]?.message;
+  return options.tools?.length ? responseMessage : responseMessage?.content || "";
 }
 
 // 2. Initialize Puter for Image Generation
@@ -997,14 +1010,7 @@ async function startBot() {
         try {
           await handleIncomingGroupStatusModeration({
             sock, pool, msg, messageContent,
-            callAI: async (messages, options = {}) => {
-              const completion = await createAICompletion(messages, {
-                maxTokens: 450,
-                temperature: 0.2,
-                model: options.model === "cohere/command-a-reasoning" ? XKIRO_INTENT_MODEL : options.model
-              });
-              return completion.choices?.[0]?.message?.content || "";
-            }
+            callAI: (messages, options = {}) => callWhatsAppAI(messages, { maxTokens: 450, temperature: 0.2, ...options })
           });
         } catch (error) {
           console.error("[WhatsApp Moderation] Group Status enforcement failed:", error?.message || error);
@@ -1069,17 +1075,7 @@ async function startBot() {
                 for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
                 return buffer;
               },
-              callAI: async (messages, options = {}) => {
-                const completion = await createAICompletion(messages, {
-                  maxTokens: 450,
-                  temperature: 0,
-                  model: options.model === "cohere/command-a-reasoning" ? XKIRO_INTENT_MODEL : options.model,
-                  tools: options.tools,
-                  tool_choice: options.tool_choice
-                });
-                const responseMessage = completion.choices?.[0]?.message;
-                return options.tools?.length ? responseMessage : responseMessage?.content || "";
-              }
+              callAI: (messages, options = {}) => callWhatsAppAI(messages, options)
             });
             if (!handled) await sock.sendMessage(jid,{text:"I can handle WhatsApp group actions here. Use a private chat with > for general questions, memory, integrations or developer tasks."},{quoted:msg});
           } catch (error) {
@@ -1112,17 +1108,7 @@ async function startBot() {
               ownerUserId: getPromptUserId(msg, jid),
               prompt: ownerPrompt,
               recentMessagesById,
-              callAI: async (messages, options = {}) => {
-                const completion = await createAICompletion(messages, {
-                  maxTokens: 450,
-                  temperature: 0,
-                  model: options.model === "cohere/command-a-reasoning" ? XKIRO_INTENT_MODEL : options.model,
-                  tools: options.tools,
-                  tool_choice: options.tool_choice
-                });
-                const responseMessage = completion.choices?.[0]?.message;
-                return options.tools?.length ? responseMessage : responseMessage?.content || "";
-              }
+              callAI: (messages, options = {}) => callWhatsAppAI(messages, options)
             });
             if (confirmationHandled) continue;
           }
@@ -1155,17 +1141,7 @@ async function startBot() {
                 for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
                 return buffer;
               },
-              callAI: async (messages, options = {}) => {
-                const completion = await createAICompletion(messages, {
-                  maxTokens: 450,
-                  temperature: 0,
-                  model: options.model === "cohere/command-a-reasoning" ? XKIRO_INTENT_MODEL : options.model,
-                  tools: options.tools,
-                  tool_choice: options.tool_choice
-                });
-                const responseMessage = completion.choices?.[0]?.message;
-                return options.tools?.length ? responseMessage : responseMessage?.content || "";
-              }
+              callAI: (messages, options = {}) => callWhatsAppAI(messages, options)
             });
             if (handled) continue;
           }
@@ -1308,17 +1284,7 @@ async function startBot() {
                 for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
                 return buffer;
               },
-              callAI: async (messages, options = {}) => {
-                const completion = await createAICompletion(messages, {
-                  maxTokens: 450,
-                  temperature: 0,
-                  model: options.model === "cohere/command-a-reasoning" ? XKIRO_INTENT_MODEL : options.model,
-                  tools: options.tools,
-                  tool_choice: options.tool_choice
-                });
-                const responseMessage = completion.choices?.[0]?.message;
-                return options.tools?.length ? responseMessage : responseMessage?.content || "";
-              }
+              callAI: (messages, options = {}) => callWhatsAppAI(messages, options)
             });
             if (handled) continue;
           }
