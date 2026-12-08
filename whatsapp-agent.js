@@ -395,20 +395,38 @@ async function resolveParticipantTargets(sock, groupJid, args = {}, msg = {}, me
     quoted?.participant,
     info.participantAlt
   ].filter(Boolean);
-  // Match JARVIS's proven explicit-phone path: strip non-digits and
-  // construct the standard WhatsApp PN JID directly. Do not require a
-  // metadata lookup or LID resolution for a plain phone-number request.
+  // The AI country resolver stores validated E.164 mappings on args.
+  // Apply those mappings here before constructing WhatsApp PN JIDs. Previously
+  // the resolver ran successfully, but this direct path discarded its output
+  // and sent national-format digits (for example 0813...) to WhatsApp.
+  const normalizedPhoneByInput = new Map(
+    normalizeAiParticipantNumbers(args).map(item => [item.inputDigits, item.e164Digits])
+  );
+  const normalizeCandidate = value => {
+    if (typeof value === "string" && !value.includes("@")) {
+      const inputDigits = value.replace(/\D/g, "");
+      const e164Digits = normalizedPhoneByInput.get(inputDigits) || inputDigits;
+      return e164Digits.length >= 7 && e164Digits.length <= 15
+        ? e164Digits + "@s.whatsapp.net"
+        : "";
+    }
+    return normalizeParticipantJid(value);
+  };
+
+  // Keep JARVIS's direct native add path (no onWhatsApp preflight), but use
+  // the AI-resolved international number rather than the original local form.
   const directPhoneTargets = [...new Set(rawCandidates
     .filter(value => typeof value === "string" && !value.includes("@"))
-    .map(value => value.replace(/\D/g, ""))
-    .filter(value => value.length >= 7 && value.length <= 15)
-    .map(value => value + "@s.whatsapp.net"))];
+    .map(normalizeCandidate)
+    .filter(Boolean))];
   const hasNonPhoneCandidate = rawCandidates.some(value =>
     typeof value !== "string" || value.includes("@")
   );
   if (directPhoneTargets.length && !hasNonPhoneCandidate) return directPhoneTargets;
 
-  const unique = [...new Set(rawCandidates.map(normalizeParticipantJid).filter(Boolean))];
+  // Apply the same E.164 mapping when phone numbers appear alongside mentions,
+  // quoted senders, or explicit JIDs.
+  const unique = [...new Set(rawCandidates.map(normalizeCandidate).filter(Boolean))];
   if (!unique.length) throw new Error("I couldn't identify the person. Mention them, reply to their message, or provide their full WhatsApp number.");
 
   const groupMetadata = metadata || await sock.groupMetadata(groupJid);
@@ -513,11 +531,34 @@ async function performParticipantOperation({ sock, groupJid, args, msg, operatio
 
       let result;
       let status;
+      const requestStartedAt = Date.now();
+      const socketReadyState = sock?.ws?.readyState ?? sock?.socket?.readyState ?? "unknown";
+      console.info("[HYDRA][ParticipantOperation] Submitting native WhatsApp request:", JSON.stringify({
+        operation,
+        group: String(groupJid || "").slice(0, 80),
+        target: maskParticipantTarget(target),
+        participantAddressing: target.endsWith("@lid") ? "lid" : target.endsWith("@s.whatsapp.net") ? "phone-number" : "other",
+        socketReadyState
+      }));
       try {
         result = await sock.groupParticipantsUpdate(groupJid, [target], operation);
         status = resultStatus(result);
+        console.info("[HYDRA][ParticipantOperation] Native WhatsApp response:", JSON.stringify({
+          operation,
+          status: status || "unknown",
+          elapsedMs: Date.now() - requestStartedAt,
+          socketReadyState: sock?.ws?.readyState ?? sock?.socket?.readyState ?? "unknown",
+          response: participantErrorInfo(result)
+        }));
       } catch (error) {
         status = errorStatus(error);
+        console.warn("[HYDRA][ParticipantOperation] Native WhatsApp request threw:", JSON.stringify({
+          operation,
+          status: status || "unknown",
+          elapsedMs: Date.now() - requestStartedAt,
+          socketReadyState: sock?.ws?.readyState ?? sock?.socket?.readyState ?? "unknown",
+          error: participantErrorInfo(error)
+        }));
         if (!(operation === "add" && status === "408")) {
           const diagnostic = participantErrorInfo(error);
           console.error("[HYDRA][ParticipantOperation] Native Baileys request threw:", JSON.stringify({

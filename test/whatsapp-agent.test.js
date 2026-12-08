@@ -620,11 +620,9 @@ test("uses the AI's own clarification when a participant number is genuinely amb
 });
 
 test("rejects AI mappings that do not correspond to an actual supplied input", async () => {
-  const result = await resolveParticipantPhoneNumbersWithAI(["08131872290"], async () => ({
-    tool_calls: [{ function: { name: "resolve_participant_phone_numbers", arguments: JSON.stringify({
-      normalizedParticipants: [{ input: "09012711764", e164: "+2349012711764", country: "Nigeria" }],
-      clarification: ""
-    }) } }]
+  const result = await resolveParticipantPhoneNumbersWithAI(["08131872290"], async () => JSON.stringify({
+    normalizedParticipants: [{ input: "09012711764", e164: "+2349012711764", country: "Nigeria" }],
+    clarification: ""
   }));
   assert.equal(result.normalizedParticipants.length, 0);
 });
