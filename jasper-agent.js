@@ -28,7 +28,7 @@ async function send(sock, jid, msg, text) {
 function isSensitiveAction(call) {
   const provider = String(call?.provider || "").toLowerCase();
   const action = String(call?.action || "").toLowerCase();
-  return (provider === "google" && action.startsWith("calendar_")) ||
+  return (provider === "google" && /^(?:calendar_create_event|calendar_update_event|calendar_delete_event)$/.test(action)) ||
     (provider === "google" && action === "gmail_send");
 }
 
@@ -42,6 +42,11 @@ export async function handlePendingJasperAction({pool,sock,msg,text,jid,ownerUse
   if (!ownerUserId || jid?.endsWith("@g.us")) return false;
   const pending = await getPending(pool, ownerUserId);
   if (!pending) return false;
+  if (Date.now() - Number(pending.createdAt || 0) > 10 * 60 * 1000) {
+    await clearPending(pool, ownerUserId);
+    await send(sock,jid,msg,"⌛ That JASPER confirmation expired. Please repeat the request.");
+    return true;
+  }
   const input = String(text || "").trim();
   if (!/^(?:jasper\s+)?(?:confirm|yes|go ahead|proceed|cancel|no|stop)[.! ]*$/i.test(input)) return false;
   await clearPending(pool, ownerUserId);
@@ -140,6 +145,7 @@ export async function handleJasperRequest({pool,sock,msg,text,jid,ownerUserId}) 
           "Help the user with Google Calendar, Gmail, Google Drive and Dropbox using only the registered platform actions.",
           "Never invent connected accounts, events, emails, documents, files, or successful results.",
           "Only call an action when the user's intent and required details are clear. Ask one concise follow-up if required fields are missing.",
+          "For Nigerian users, interpret unspecified local event times in Africa/Lagos and include an ISO 8601 date-time with the +01:00 offset. Ask for a missing date, start time or duration instead of guessing.",
           "For email, create a draft first if a draft action exists. Never send an email without asking the user to review the recipient, subject and body and then confirm.",
           "Every calendar create/update/delete action requires confirmation before execution. The host will enforce this.",
           "Do not expose credentials, access tokens, OAuth state, or internal provider errors.",
