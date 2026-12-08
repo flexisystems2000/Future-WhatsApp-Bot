@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   resolveParticipantIdentityJids,
-  participantMatchesIdentity
+  participantMatchesIdentity,
+  resolveParticipantTargets
 } from "../whatsapp-agent.js";
 
 test("resolves a LID to its phone-number JID using getPNsForLIDs", async () => {
@@ -65,4 +66,41 @@ test("keeps the original identity when no LID mapping is available", async () =>
     await resolveParticipantIdentityJids(sock, "123456789012345@lid"),
     ["123456789012345@lid"]
   );
+});
+
+test("uses the AI-normalized E.164 number for a direct phone add target", async () => {
+  const targets = await resolveParticipantTargets(
+    {},
+    "120363000000000000@g.us",
+    {
+      participants: ["08131872290"],
+      normalizedParticipants: [
+        { input: "08131872290", e164: "+2348131872290", country: "Nigeria" }
+      ]
+    },
+    {},
+    null
+  );
+
+  assert.deepEqual(targets, ["2348131872290@s.whatsapp.net"]);
+});
+
+test("uses the AI-normalized E.164 number when a phone is mixed with a LID mention", async () => {
+  const targets = await resolveParticipantTargets(
+    { signalRepository: { lidMapping: {} } },
+    "120363000000000000@g.us",
+    {
+      participants: ["08131872290", "123456789012345@lid"],
+      normalizedParticipants: [
+        { input: "08131872290", e164: "+2348131872290", country: "Nigeria" }
+      ]
+    },
+    {},
+    { participants: [] }
+  );
+
+  assert.deepEqual(targets, [
+    "2348131872290@s.whatsapp.net",
+    "123456789012345@lid"
+  ]);
 });
