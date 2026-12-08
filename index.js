@@ -337,6 +337,7 @@ async function callHydraAI(messages, options = {}) {
     temperature: options.temperature ?? 0,
     tools: options.tools,
     tool_choice: options.tool_choice,
+    response_format: options.response_format,
     model: options.model
   });
   const responseMessage = completion.choices?.[0]?.message;

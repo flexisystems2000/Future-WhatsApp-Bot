@@ -28,7 +28,8 @@ export function toGeminiRequest(messages, options = {}) {
     }));
   const config = {
     maxOutputTokens: options.maxTokens ?? 450,
-    temperature: options.temperature ?? 0
+    temperature: options.temperature ?? 0,
+    ...(options.response_format?.type === "json_object" ? { responseMimeType: "application/json" } : {})
   };
   if (systemParts.length) config.systemInstruction = { parts: [{ text: systemParts.join("\n\n") }] };
   if (declarations.length) {
