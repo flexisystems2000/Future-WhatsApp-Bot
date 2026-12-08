@@ -306,6 +306,25 @@ test("accepts explicit phone numbers and deduplicates PN/LID aliases for one par
   assert.deepEqual(targets, ["2348012345678@s.whatsapp.net"]);
 });
 
+test("uses LID JIDs for LID-addressed groups after AI phone normalization", async () => {
+  const sock = {
+    signalRepository: { lidMapping: {
+      getLIDsForPNs: async pns => [{ pn: pns[0], lid: "123456789012345@lid" }]
+    } },
+    groupMetadata: async () => ({ addressingMode: "lid", participants: [] })
+  };
+  const targets = await resolveParticipantTargets(
+    sock,
+    "120363000000000000@g.us",
+    {
+      participants: ["09012711764"],
+      normalizedParticipants: [{ input: "09012711764", e164: "+2349012711764", country: "Nigeria" }]
+    },
+    {}
+  );
+  assert.deepEqual(targets, ["123456789012345@lid"]);
+});
+
 test("accepts AI-normalized international participant numbers only when they match the supplied input", async () => {
   const { normalizeAiParticipantNumbers } = await import("../whatsapp-agent.js");
   assert.deepEqual(normalizeAiParticipantNumbers({
