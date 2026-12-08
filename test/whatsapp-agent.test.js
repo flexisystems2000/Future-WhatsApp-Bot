@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { listHydraWhatsAppCapabilities, classifyHydraWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateHydraReply, resolveContextualGroupFollowUp, resolveParticipantTargets, performParticipantOperation, extractExplicitPhoneNumbers, normalizeAiParticipantNumbers } from "../whatsapp-agent.js";
+import { listHydraWhatsAppCapabilities, classifyHydraWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateHydraReply, resolveContextualGroupFollowUp, resolveParticipantTargets, performParticipantOperation, extractExplicitPhoneNumbers, normalizeAiParticipantNumbers, resolveParticipantPhoneNumbersWithAI } from "../whatsapp-agent.js";
 
 test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
   const capabilities = listHydraWhatsAppCapabilities();
@@ -588,4 +588,41 @@ test("normalizes explicit international participant numbers without relying on m
     inputDigits: "2348131872290",
     e164Digits: "2348131872290"
   }]);
+});
+
+
+test("asks the AI to infer country and normalize a national participant number without a default country", async () => {
+  let captured;
+  const result = await resolveParticipantPhoneNumbersWithAI(["08131872290"], async (messages, options) => {
+    captured = { messages, options };
+    return { tool_calls: [{ function: { name: "resolve_participant_phone_numbers", arguments: JSON.stringify({
+      normalizedParticipants: [{ input: "08131872290", e164: "+2348131872290", country: "Nigeria" }],
+      clarification: ""
+    }) } }] };
+  });
+  assert.equal(result.normalizedParticipants[0].e164, "+2348131872290");
+  assert.equal(result.normalizedParticipants[0].country, "Nigeria");
+  assert.equal(result.clarification, "");
+  assert.match(captured.messages[0].content, /Do not use the bot owner's location, a configured default country/);
+  assert.equal(captured.options.tool_choice, "required");
+});
+
+test("uses the AI's own clarification when a participant number is genuinely ambiguous", async () => {
+  const result = await resolveParticipantPhoneNumbersWithAI(["020 1234 5678"], async () => ({
+    tool_calls: [{ function: { name: "resolve_participant_phone_numbers", arguments: JSON.stringify({
+      normalizedParticipants: [], clarification: "Could you tell me which country issued this number?"
+    }) } }]
+  }));
+  assert.equal(result.normalizedParticipants.length, 0);
+  assert.equal(result.clarification, "Could you tell me which country issued this number?");
+});
+
+test("rejects AI mappings that do not correspond to an actual supplied input", async () => {
+  const result = await resolveParticipantPhoneNumbersWithAI(["08131872290"], async () => ({
+    tool_calls: [{ function: { name: "resolve_participant_phone_numbers", arguments: JSON.stringify({
+      normalizedParticipants: [{ input: "09012711764", e164: "+2349012711764", country: "Nigeria" }],
+      clarification: ""
+    }) } }]
+  }));
+  assert.equal(result.normalizedParticipants.length, 0);
 });
