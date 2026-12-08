@@ -1,24 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { listWhatsAppCapabilities, classifyWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateWhatsAppAgentReply, resolveContextualGroupFollowUp } from "../whatsapp-agent.js";
+import { listHydraWhatsAppCapabilities, classifyHydraWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateHydraReply, resolveContextualGroupFollowUp } from "../whatsapp-agent.js";
 
 test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
-  const capabilities = listWhatsAppCapabilities();
+  const capabilities = listHydraWhatsAppCapabilities();
   const ids = capabilities.map(item => item.id);
   assert.equal(capabilities.length, 91);
   assert.equal(new Set(ids).size, 91);
 });
 
 test("at least 60 percent of protocol-eligible capabilities use native Baileys operations", () => {
-  const capabilities = listWhatsAppCapabilities();
+  const capabilities = listHydraWhatsAppCapabilities();
   const eligible = capabilities.filter(item => item.category !== "automation");
   const native = eligible.filter(item => item.native);
   assert.ok(native.length / eligible.length >= 0.6);
 });
 
 test("accepts only an action from the registered capability catalogue", async () => {
-  const result = await classifyWhatsAppIntent("Publish a Channel Quiz", async () =>
+  const result = await classifyHydraWhatsAppIntent("Publish a Channel Quiz", async () =>
     JSON.stringify({ action: "channel_quiz", args: { channelJid: "123@newsletter" } })
   );
   assert.equal(result.action, "channel_quiz");
@@ -26,7 +26,7 @@ test("accepts only an action from the registered capability catalogue", async ()
 });
 
 test("fails closed on model-generated actions outside the registry", async () => {
-  const result = await classifyWhatsAppIntent("Do something unknown", async () =>
+  const result = await classifyHydraWhatsAppIntent("Do something unknown", async () =>
     JSON.stringify({ action: "delete_entire_account", args: {} })
   );
   assert.equal(result.action, "CHAT");
@@ -34,16 +34,16 @@ test("fails closed on model-generated actions outside the registry", async () =>
 
 test("classifies Channel Questions as native free-form questions, not polls", async () => {
   const question = "What topic should we cover next?";
-  const result = await classifyWhatsAppIntent("Ask my Channel: " + question, async () =>
+  const result = await classifyHydraWhatsAppIntent("Ask my Channel: " + question, async () =>
     JSON.stringify({ action: "channel_question", args: { channelJid: "123@newsletter", question } })
   );
   assert.equal(result.action, "channel_question");
   assert.equal(result.args.question, question);
-  assert.equal(listWhatsAppCapabilities().find(item => item.id === "channel_question")?.native, true);
+  assert.equal(listHydraWhatsAppCapabilities().find(item => item.id === "channel_question")?.native, true);
 });
 
 test("registers Channel Poll, free-form Question and Quiz as distinct native actions", () => {
-  const capabilities = new Map(listWhatsAppCapabilities().map(item => [item.id, item]));
+  const capabilities = new Map(listHydraWhatsAppCapabilities().map(item => [item.id, item]));
   for (const id of ["channel_poll", "channel_question", "channel_quiz"]) {
     assert.equal(capabilities.get(id)?.native, true);
   }
@@ -63,13 +63,13 @@ test("wires native Group Events, Group Status moderation and smart reactions", a
   const index = await readFile(new URL("../index.js", import.meta.url), "utf8");
   assert.match(source, /sock\.sendMessage\(groupJid, \{ event \}\)/);
   assert.match(source, /sock\.sendGroupStatus\(groupJids, content\)/);
-  assert.match(index, /handleIncomingGroupStatusModeration/);
-  assert.match(index, /handleIncomingSmartReaction/);
+  assert.match(index, /handleHydraGroupStatusModeration/);
+  assert.match(index, /handleHydraSmartReaction/);
 });
 
 test("every registered WhatsApp capability has an explicit executor case", async () => {
   const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
-  const missing = listWhatsAppCapabilities()
+  const missing = listHydraWhatsAppCapabilities()
     .map(item => item.id)
     .filter(id => !new RegExp('case\\s+"' + id + '"').test(source));
   assert.deepEqual(missing, []);
@@ -77,7 +77,7 @@ test("every registered WhatsApp capability has an explicit executor case", async
 
 test("classifies a native Channel Poll independently from a Channel Quiz", async () => {
   const question = "Which topic should we cover?";
-  const result = await classifyWhatsAppIntent("Publish a Channel Poll: " + question, async () =>
+  const result = await classifyHydraWhatsAppIntent("Publish a Channel Poll: " + question, async () =>
     JSON.stringify({ action: "channel_poll", args: { channelJid: "123@newsletter", question, options: ["Physics", "Chemistry"] } })
   );
   assert.equal(result.action, "channel_poll");
@@ -97,7 +97,7 @@ test("limits tagged group administrators to group-scoped WhatsApp actions", () =
 
 test("includes current group context and verified-admin scope in intent classification", async () => {
   let sent;
-  const result = await classifyWhatsAppIntent("Please open the group", async messages => {
+  const result = await classifyHydraWhatsAppIntent("Please open the group", async messages => {
     sent = messages;
     return JSON.stringify({ action: "group_announcement_off", args: {} });
   }, { groupJid: "120363000000000000@g.us", authorizationScope: "group_admin" });
@@ -107,12 +107,12 @@ test("includes current group context and verified-admin scope in intent classifi
 });
 
 
-test("routes natural group-setting language through xKiro tool selection instead of hardcoded phrase matching", async () => {
+test("routes natural group-setting language through HYDRA tool selection instead of hardcoded phrase matching", async () => {
   for (const prompt of ["lock the group", "admin-only", "make this an announcement-only group", "nobody except admins should be able to post"]) {
     let aiCalled = false;
-    const result = await classifyWhatsAppIntent(prompt, async (messages, options) => {
+    const result = await classifyHydraWhatsAppIntent(prompt, async (messages, options) => {
       aiCalled = true;
-      assert.equal(options.model, "cohere/command-a-reasoning");
+      assert.equal(options.model, undefined);
       assert.equal(options.tool_choice, "auto");
       assert.equal(options.tools?.[0]?.function?.name, "resolve_whatsapp_intent");
       assert.match(messages[0].content, /Do not require exact wording/);
@@ -140,10 +140,10 @@ test("matches the connected bot account through either phone JID or LID particip
   ] }), false);
 });
 
-test("generates every WhatsApp agent reply through DEVORA's AI response model", async () => {
+test("generates every WhatsApp agent reply through HYDRA's AI response model", async () => {
   let capturedMessages;
   let capturedOptions;
-  const reply = await generateWhatsAppAgentReply({
+  const reply = await generateHydraReply({
     outcome: "success",
     operation: "group_announcement_on",
     details: { verified_result: "The group is now admin-announcement-only." },
@@ -154,15 +154,15 @@ test("generates every WhatsApp agent reply through DEVORA's AI response model", 
     }
   });
   assert.equal(reply, "The group is now set so only admins can send messages.");
-  assert.equal(capturedOptions.model, "cohere/command-a-reasoning");
-  assert.match(capturedMessages[0].content, /You are DEVORA/);
+  assert.equal(capturedOptions, undefined);
+  assert.match(capturedMessages[0].content, /You are HYDRA/);
   assert.match(capturedMessages[0].content, /Never invent a result/);
   assert.match(capturedMessages[1].content, /admin-announcement-only/);
 });
 
-test("does not invent a hardcoded reply when DEVORA response generation fails", async () => {
+test("does not invent a hardcoded reply when HYDRA response generation fails", async () => {
   await assert.rejects(
-    generateWhatsAppAgentReply({
+    generateHydraReply({
       outcome: "failure",
       operation: "group_announcement_on",
       details: { error: "permission denied" },
@@ -172,9 +172,9 @@ test("does not invent a hardcoded reply when DEVORA response generation fails", 
   );
 });
 
-test("uses DEVORA identity and AI-generated response handling for confirmations, errors and moderation", async () => {
+test("uses HYDRA identity and AI-generated response handling for confirmations, errors and moderation", async () => {
   const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
-  assert.match(source, /You are DEVORA, the WhatsApp operations agent and intent classifier/);
+  assert.match(source, /You are HYDRA, the WhatsApp operations agent and intent classifier/);
   assert.match(source, /outcome: "confirmation_required"/);
   assert.match(source, /outcome: "failure"/);
   assert.match(source, /outcome: "moderation_warning"/);
@@ -189,7 +189,7 @@ test("uses the previous successful admin-only setting to reopen group messaging"
 });
 
 test("does not confuse reopening group messaging with disabling join approval", async () => {
-  const result = await classifyWhatsAppIntent("open the group back", async () => ({
+  const result = await classifyHydraWhatsAppIntent("open the group back", async () => ({
     tool_calls: [{ function: { name: "resolve_whatsapp_intent", arguments: JSON.stringify({ action: "group_join_approval_off", args: {} }) } }]
   }), {
     groupJid: "120363000000000000@g.us",
@@ -203,7 +203,7 @@ test("does not confuse reopening group messaging with disabling join approval", 
 
 test("passes the previous clarification into the next intent decision", async () => {
   let systemPrompt = "";
-  await classifyWhatsAppIntent("yes restrict them", async messages => {
+  await classifyHydraWhatsAppIntent("yes restrict them", async messages => {
     systemPrompt = messages[0].content;
     return JSON.stringify({ action: "group_announcement_on", args: {} });
   }, {

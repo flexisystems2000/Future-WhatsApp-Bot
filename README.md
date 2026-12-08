@@ -8,8 +8,10 @@ Set these environment variables in the Render service:
 
 - `DATABASE_URL` — pooled or standard Neon PostgreSQL connection string for the `neondb` database, using the restricted `future_bot_app` role.
 - `AUTH_ENCRYPTION_KEY` — base64-encoded 32-byte key used to encrypt WhatsApp credentials and Signal keys before they are stored in PostgreSQL.
-- `GROQ_API_KEY` or `GROQ_API_KEYS` (shared with the existing GitHub Ask reasoning model)
-- `GROQ_REASONING_MODEL` (shared model selection; defaults to `openai/gpt-oss-120b`)
+- `GROQ_API_KEY` or `GROQ_API_KEYS` — DEVORA's existing Groq reasoning/vision provider credentials.
+- `GROQ_REASONING_MODEL` — DEVORA's existing reasoning model selection (defaults to `openai/gpt-oss-20b`, separate from DEVORA's `openai/gpt-oss-120b` reasoning model.).
+- `XKIRO_API_KEY` — DEVORA/main-assistant normal conversation provider.
+- HYDRA-specific provider variables are documented below.
 - `PUTER_AUTH_TOKEN`
 
 Do not commit secrets to this repository. Keep the encryption key stable: changing it without re-encrypting the saved auth rows makes the existing WhatsApp session unreadable.
@@ -24,6 +26,23 @@ The application stores the following in Neon PostgreSQL:
 - Bot storage metadata.
 
 The application no longer uses Render's local filesystem for WhatsApp auth, knowledge files, or media files. Render runs the Node.js process and maintains the live WhatsApp socket; Neon stores durable state.
+
+## Separate AI agents: HYDRA and DEVORA
+
+The runtime keeps two specialist agents isolated behind the owner's `>` interface:
+
+- **HYDRA** owns WhatsApp intent classification, group and Channel operations, messages, Status, moderation, smart reactions, WhatsApp-specific replies, and short-lived WhatsApp action context.
+- **DEVORA** remains the autonomous software-development agent. It owns GitHub, repository intelligence, coding workspaces, tests, builds, and development missions.
+- A deterministic boundary sends explicit WhatsApp operations to HYDRA and explicit software-development tasks to DEVORA before the language-model router is consulted. Building or fixing the WhatsApp bot's source code remains DEVORA work.
+- HYDRA uses its own Gemini provider and optional separately keyed Groq fallback. DEVORA's xKiro/Groq model routing, developer prompts, mission store, and tools are unchanged. General non-specialist conversation remains on the existing assistant route.
+- HYDRA stores WhatsApp follow-up context under its own database key namespace. Existing WhatsApp context is migrated on first use so recent group-setting follow-ups are retained.
+
+HYDRA environment variables:
+
+- `HYDRA_GEMINI_API_KEY` — preferred Gemini key. If unset, the existing `GEMINI_API_KEY` is used for backwards compatibility.
+- `HYDRA_GEMINI_MODEL` — HYDRA's Gemini model. Defaults to `gemini-3.8-flash`; the legacy `GEMINI_WHATSAPP_MODEL` remains supported.
+- `HYDRA_GROQ_API_KEY` or `HYDRA_GROQ_API_KEYS` — optional fallback credentials reserved for HYDRA. If unset, HYDRA can use the legacy `GROQ_API_KEY` / `GROQ_API_KEYS` pool for fallback only; its model and key rotation remain separate from DEVORA.
+- `HYDRA_GROQ_MODEL` — optional fallback model; defaults to `openai/gpt-oss-120b`.
 
 ## Current architecture notes
 
@@ -93,7 +112,7 @@ DEVORA now has a durable agent loop rather than a one-shot GitHub helper:
 - **Development execution:** run allowlisted executables with argument arrays (no shell) inside the user's Vercel Sandbox microVM. Supports package managers, Node.js, Python, PHP, Git, search and common build tools. Individual commands have a bounded timeout.
 - **Verification loop:** run tests, builds, lint/type tooling, inspect failures and correct code before reporting completion. DEVORA is instructed to repair and rerun failed checks when reasonable; unavailable checks are reported rather than marked as passed.
 - **Autonomous delivery:** completed changes are validated against the workspace snapshot, committed, and pushed automatically to a dedicated feature branch. The default branch is left untouched; pull requests are created only when explicitly requested.
-- **Model routing:** DEVORA reuses the existing GitHub Ask reasoning model and Groq API-key rotation. There is no separate DEVORA model or API-key configuration.
+- **Model routing:** DEVORA retains its existing xKiro/Groq model routing. HYDRA uses a separate Gemini model configuration and only uses a separately configured HYDRA Groq fallback.
 
 Recommended commands:
 

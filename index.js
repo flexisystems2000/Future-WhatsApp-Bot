@@ -1,6 +1,7 @@
 import makeWASocket, { initAuthCreds, proto, DisconnectReason, downloadContentFromMessage } from "@flexisystems/baileys";
 import OpenAI from "openai";
-import { createWhatsAppAICompletion } from "./whatsapp-ai.js";
+import { createHydraAICompletion } from "./hydra-ai.js";
+import { detectOwnerAgentRoute, hasExplicitDevelopmentAction } from "./hydra-routing.js";
 import { init as initPuter } from "@heyputer/puter.js/src/init.cjs";
 import express from "express";
 import pino from "pino";
@@ -11,7 +12,7 @@ import { handleVercelCommand, handleVercelCallback } from "./vercel-integration.
 import { handleIntegrationsCommand, handlePlatformCallback, handlePendingPlatformToken } from "./platform-integrations.js";
 import { handleGitHubAgentRequest, startGitHubAgentWorker } from "./github-agent.js";
 import { buildContextMessages, mergeConversationSummary } from "./context-manager.js";
-import { handleWhatsAppAgentRequest, handleIncomingGroupStatusModeration, handleIncomingSmartReaction } from "./whatsapp-agent.js";
+import { handleHydraWhatsAppRequest, handleHydraGroupStatusModeration, handleHydraSmartReaction } from "./whatsapp-agent.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 const app = express();
@@ -191,7 +192,7 @@ function getConnectedBotNumbers(sock) {
     .filter(Boolean);
 }
 
-// Detect mentions using WhatsApp metadata and @alexa keyword.
+// Detect mentions using WhatsApp metadata and the legacy @alexa or current @hydra keyword.
 function isBotMentioned(sock, msg, text = "") {
   const message = msg.message || {};
 
@@ -212,7 +213,7 @@ function isBotMentioned(sock, msg, text = "") {
     return botNumbers.includes(mentionedNumber);
   });
 
-  const mentionsAlexa = /@alexa\b/i.test(text);
+  const mentionsAlexa = /@(?:alexa|hydra)\b/i.test(text);
 
   return mentionMatchesBot || mentionsAlexa;
 }
@@ -231,7 +232,7 @@ async function isVerifiedGroupAdmin(sock, msg, groupJid) {
   return Boolean(sender && ["admin", "superadmin"].includes(sender.admin));
 }
 
-// xKiro handles normal conversations; Groq handles advanced reasoning and vision.
+// DEVORA uses xKiro/Groq for development and general reasoning; HYDRA has a separate Gemini provider.
 const xkiroApiKey = (process.env.XKIRO_API_KEY || "").trim();
 const XKIRO_CHAT_MODEL = process.env.XKIRO_CHAT_MODEL || "qwen/qwen3.8-omni-flash:free";
 const XKIRO_INTENT_MODEL = process.env.XKIRO_INTENT_MODEL || "cohere/command-a-reasoning";
@@ -244,31 +245,11 @@ function makeAIClient(apiKey, baseURL) {
   return new OpenAI({ apiKey, baseURL });
 }
 
-// Strong action language is a deterministic safety net for the AI intent classifier.
-// It distinguishes asking Alexa to explain code from asking DEVORA to change a real project.
-function hasExplicitDevelopmentAction(prompt) {
-  const value = String(prompt || "").trim().toLowerCase();
-  if (!value) return false;
-
-  // WhatsApp operational requests belong to Alexa's WhatsApp agent, not DEVORA,
-  // even when the group/channel happens to be for a software project.
-  if (/\b(?:whatsapp\s+(?:group|channel|status|message|poll|quiz)|group\s+(?:for|with|named|called|poll|event|status|member|participant|invite)|channel\s+(?:for|with|named|called|quiz|poll|update|question)|contact\s+card|sticker|message\s+reaction)\b/i.test(value)) return false;
-
-  // A request for an explanation or sample is not an instruction to change a project.
-  if (/^(?:how|why|what)\s+(?:do|does|did|can|could|would|should|is|are)\s+i\b/.test(value)) return false;
-  if (/^(?:explain|teach|describe|define|show me|give me)\b/.test(value)) return false;
-
-  const action = /\b(?:build|create|develop|implement|code|program|fix|debug|repair|edit|modify|update|refactor|rewrite|upgrade|improve|integrate|add|remove|delete|inspect|review|audit|analy[sz]e|test|run|execute|install|configure|commit|push|publish|deploy|migrate|scaffold|set\s*up)\b/;
-  const target = /\b(?:repo(?:sitory)?|codebase|project|website|web\s*app|application|app|bot|server|backend|frontend|api|database|feature|function|module|file|script|source\s*code|tests?|build|deployment|integration|integrations|authentication|auth|oauth|credential|credentials|token|tokens|recovery|workflow|github|vercel|render|neon|firebase|supabase|my\s+code|my\s+files|my\s+website|my\s+app|my\s+bot|my\s+project)\b/;
-  const requestLead = /\b(?:please|can you|could you|would you|i want you to|i need you to|help me|go ahead and|please go ahead and)\b/;
-  const imperativeProjectWork = action.test(value) && target.test(value);
-  const explicitRequest = requestLead.test(value) && action.test(value) && (target.test(value) || /\b(?:it|this|that|the same project|existing project)\b/.test(value));
-  const projectReference = /\b(?:my|this|the)\s+(?:repo(?:sitory)?|codebase|project|website|web\s*app|application|app|bot|server|backend|frontend|api|database|code|files?)\b/.test(value) && action.test(value);
-  return imperativeProjectWork || explicitRequest || projectReference;
-}
-
 // AI classification handles nuance; explicit build/change/run intent always reaches DEVORA.
 async function classifyOwnerPrompt(prompt) {
+  const deterministicRoute = detectOwnerAgentRoute(prompt);
+  if (deterministicRoute === "developer") return { route: "developer", missionIntent: null };
+  if (deterministicRoute === "hydra") return { route: "whatsapp", missionIntent: null };
   const explicitDevelopmentAction = hasExplicitDevelopmentAction(prompt);
   const messages = [
     {
@@ -277,7 +258,7 @@ async function classifyOwnerPrompt(prompt) {
         "Classify the owner's request for routing inside a WhatsApp AI assistant.",
         "Return exactly one label: DEVELOPER, WHATSAPP_ACTION, CHAT, MEMORY_SAVE, MEMORY_SHOW, MEMORY_FORGET, MISSION_STATUS, MISSION_PAUSE, MISSION_RESUME, MISSION_CANCEL, or MISSION_AUDIT.",
         "DEVELOPER means the owner wants you to DO work, not merely discuss it, on a real software project or the assistant system itself. This includes creating/building, inspecting/changing repositories, editing files, implementing features, debugging, running tests, improving the bot/agent, changing routing or prompts, configuring or repairing integrations/authentication/OAuth/token refresh, and implementing autonomous recovery or mission-resumption behaviour.",
-        "WHATSAPP_ACTION means the owner wants Alexa to perform an actual WhatsApp operation: manage groups or Channels, send messages/media/contacts, create native polls/quizzes/events, manage Status, reactions, moderation, contacts, or profile settings. These are WhatsApp-agent tasks, not DEVORA software-development tasks.",
+        "WHATSAPP_ACTION means the owner wants HYDRA to perform an actual WhatsApp operation: manage groups or Channels, send messages/media/contacts, create native polls/quizzes/events, manage Status, reactions, moderation, contacts, or profile settings. These are WhatsApp-agent tasks, not DEVORA software-development tasks.",
         "Examples: Create a WhatsApp group = WHATSAPP_ACTION; publish a native Channel Quiz = WHATSAPP_ACTION; send a contact card = WHATSAPP_ACTION; explain how Channel quizzes work = CHAT.",
         "CHAT means the owner only wants an explanation, tutorial, code example, review of pasted code without changing a project, general advice, study help, writing, or ordinary conversation.",
         "Examples: 'Build me a website' = DEVELOPER; 'Fix the login bug in my repo' = DEVELOPER; 'Inspect my GitHub project and update its README' = DEVELOPER; 'Run the tests and fix failures' = DEVELOPER; 'How do I build a website?' = CHAT; 'Explain this Python function' = CHAT; 'Write a sample JavaScript loop' = CHAT.",
@@ -300,7 +281,7 @@ async function classifyOwnerPrompt(prompt) {
     { role: "user", content: String(prompt || "").slice(0, 5000) }
   ];
   try {
-    const completion = await createAICompletion(messages, { maxTokens: 12, temperature: 0 });
+    const completion = await callHydraAI(messages, { maxTokens: 12, temperature: 0 });
     const route = String(completion.choices?.[0]?.message?.content || "").trim().toUpperCase().match(/MEMORY_SAVE|MEMORY_SHOW|MEMORY_FORGET|MISSION_STATUS|MISSION_PAUSE|MISSION_RESUME|MISSION_CANCEL|MISSION_AUDIT|WHATSAPP_ACTION|DEVELOPER|CHAT/)?.[0] || "CHAT";
     if (route.startsWith("MISSION_")) return {route:"developer",missionIntent:route.slice(8).toLowerCase()};
     if (route.startsWith("MEMORY_") && explicitDevelopmentAction) return {route:"developer",missionIntent:null};
@@ -350,12 +331,13 @@ async function createAICompletion(messages, { vision = false, reasoning = false,
 }
 
 
-async function callWhatsAppAI(messages, options = {}) {
-  const completion = await createWhatsAppAICompletion(messages, {
+async function callHydraAI(messages, options = {}) {
+  const completion = await createHydraAICompletion(messages, {
     maxTokens: options.maxTokens ?? 450,
     temperature: options.temperature ?? 0,
     tools: options.tools,
-    tool_choice: options.tool_choice
+    tool_choice: options.tool_choice,
+    model: options.model
   });
   const responseMessage = completion.choices?.[0]?.message;
   return options.tools?.length ? responseMessage : responseMessage?.content || "";
@@ -1008,9 +990,9 @@ async function startBot() {
       // never on ordinary group chat text or a simulated status announcement.
       if (isGroup && (messageContent.groupStatusMessage || messageContent.groupStatusMessageV2)) {
         try {
-          await handleIncomingGroupStatusModeration({
+          await handleHydraGroupStatusModeration({
             sock, pool, msg, messageContent,
-            callAI: (messages, options = {}) => callWhatsAppAI(messages, { maxTokens: 450, temperature: 0.2, ...options })
+            callAI: (messages, options = {}) => callHydraAI(messages, { maxTokens: 450, temperature: 0.2, ...options })
           });
         } catch (error) {
           console.error("[WhatsApp Moderation] Group Status enforcement failed:", error?.message || error);
@@ -1028,12 +1010,9 @@ async function startBot() {
       // Optional smart reactions run independently of customer auto-reply/Away Mode,
       // but respect the per-chat mute gate above.
       if (!isFromMe && text) {
-        handleIncomingSmartReaction({
+        handleHydraSmartReaction({
           sock, pool, msg, jid, text,
-          callAI: async messages => {
-            const completion = await createAICompletion(messages, { maxTokens: 80, temperature: 0 });
-            return completion.choices?.[0]?.message?.content || "";
-          }
+          callAI: async messages => callHydraAI(messages, { maxTokens: 80, temperature: 0 })
         }).catch(error => console.warn("[WhatsApp Smart Reactions] Handler failed:", error?.message || error));
       }
 
@@ -1044,14 +1023,14 @@ async function startBot() {
         continue;
       }
 
-      // The > prefix is the owner's general AI interface. Route development work
-      // to DEVORA; send conversational and informational requests to the normal AI.
+      // The > prefix is the owner's general AI interface. Route WhatsApp work to HYDRA,
+      // software-development work to DEVORA, and ordinary conversation to the main assistant.
       // Any message authored by the connected account may use the owner > interface.
       // Reply in the same direct chat; do not require Message Yourself/self-chat.
       if (isFromMe && text && text.trim().startsWith(">")) {
         const ownerPrompt = text.trim().slice(1).trim();
         if (!ownerPrompt) {
-          await sock.sendMessage(jid,{text:"I'm ready. Send > followed by any question or instruction. I'll chat normally and route software-development work to DEVORA."},{quoted:msg});
+          await sock.sendMessage(jid,{text:"I'm ready. Send > followed by any question or instruction. HYDRA handles WhatsApp operations; DEVORA handles software development."},{quoted:msg});
           continue;
         }
 
@@ -1059,7 +1038,7 @@ async function startBot() {
         // General chat, memory, integrations and developer work stay in private chat.
         if (isGroup) {
           try {
-            const handled = await handleWhatsAppAgentRequest({
+            const handled = await handleHydraWhatsAppRequest({
               sock, pool, msg, jid,
               ownerUserId: getPromptUserId(msg,jid),
               actorId: getConnectedBotNumbers(sock)[0] || "owner",
@@ -1075,7 +1054,7 @@ async function startBot() {
                 for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
                 return buffer;
               },
-              callAI: (messages, options = {}) => callWhatsAppAI(messages, options)
+              callAI: (messages, options = {}) => callHydraAI(messages, options)
             });
             if (!handled) await sock.sendMessage(jid,{text:"I can handle WhatsApp group actions here. Use a private chat with > for general questions, memory, integrations or developer tasks."},{quoted:msg});
           } catch (error) {
@@ -1103,12 +1082,12 @@ async function startBot() {
         try {
           // Pending WhatsApp action confirmations are consumed before general intent routing.
           if (/^(?:confirm|yes,? confirm|go ahead|proceed|cancel|no|stop)$/i.test(ownerPrompt.trim())) {
-            const confirmationHandled = await handleWhatsAppAgentRequest({
+            const confirmationHandled = await handleHydraWhatsAppRequest({
               sock, pool, msg, jid,
               ownerUserId: getPromptUserId(msg, jid),
               prompt: ownerPrompt,
               recentMessagesById,
-              callAI: (messages, options = {}) => callWhatsAppAI(messages, options)
+              callAI: (messages, options = {}) => callHydraAI(messages, options)
             });
             if (confirmationHandled) continue;
           }
@@ -1128,7 +1107,7 @@ async function startBot() {
 
           if (classification.route === "whatsapp") {
             console.log("[Owner Router] Routed > request to the WhatsApp intent agent.");
-            const handled = await handleWhatsAppAgentRequest({
+            const handled = await handleHydraWhatsAppRequest({
               sock, pool, msg, jid,
               ownerUserId: getPromptUserId(msg, jid),
               prompt: ownerPrompt,
@@ -1141,7 +1120,7 @@ async function startBot() {
                 for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
                 return buffer;
               },
-              callAI: (messages, options = {}) => callWhatsAppAI(messages, options)
+              callAI: (messages, options = {}) => callHydraAI(messages, options)
             });
             if (handled) continue;
           }
@@ -1268,7 +1247,7 @@ async function startBot() {
         try {
           if (await isVerifiedGroupAdmin(sock, msg, jid)) {
             const adminPrompt = String(text || "").replace(/@\d{7,15}/g, " ").replace(/@alexa\b/ig, " ").replace(/\s+/g, " ").trim();
-            const handled = await handleWhatsAppAgentRequest({
+            const handled = await handleHydraWhatsAppRequest({
               sock, pool, msg, jid,
               ownerUserId: getPromptUserId(msg,jid),
               actorId: msg.key?.participant || msg.participant || "group-admin",
@@ -1284,7 +1263,7 @@ async function startBot() {
                 for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
                 return buffer;
               },
-              callAI: (messages, options = {}) => callWhatsAppAI(messages, options)
+              callAI: (messages, options = {}) => callHydraAI(messages, options)
             });
             if (handled) continue;
           }

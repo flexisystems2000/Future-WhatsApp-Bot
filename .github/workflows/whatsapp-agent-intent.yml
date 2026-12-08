@@ -18,5 +18,7 @@ jobs:
         run: |
           node --check index.js
           node --check whatsapp-agent.js
+          node --check hydra-ai.js
+          node --check hydra-routing.js
       - name: Test intent registry
         run: npm test

@@ -25,7 +25,7 @@ test("converts OpenAI function tools to Gemini declarations", () => {
   assert.equal(request.config.toolConfig.functionCallingConfig.mode, "AUTO");
 });
 
-test("maps Gemini function calls to the OpenAI-compatible shape expected by DEVORA", () => {
+test("maps Gemini function calls to the OpenAI-compatible shape expected by HYDRA", () => {
   const result = toOpenAICompatibleResponse({
     functionCalls: [{ name: "resolve_whatsapp_intent", args: { action: "group_announcement_on" } }]
   });
