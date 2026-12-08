@@ -88,11 +88,18 @@ test("limits tagged group administrators to group-scoped WhatsApp actions", () =
   assert.equal(isGroupAdminActionAllowed("group_announcement_off"), true);
   assert.equal(isGroupAdminActionAllowed("group_poll"), true);
   assert.equal(isGroupAdminActionAllowed("group_event"), true);
+  assert.equal(isGroupAdminActionAllowed("message_delete"), true);
   assert.equal(isGroupAdminActionAllowed("moderation_v2_on"), true);
   assert.equal(isGroupAdminActionAllowed("group_create"), false);
   assert.equal(isGroupAdminActionAllowed("channel_quiz"), false);
   assert.equal(isGroupAdminActionAllowed("profile_name"), false);
   assert.equal(isGroupAdminActionAllowed("contact_block"), false);
+});
+
+test("does not require confirmation for adding members but retains confirmation for destructive participant actions", async () => {
+  const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
+  assert.match(source, /HIGH_RISK\.has\(action\.id\) && action\.id !== "group_add_members"/);
+  assert.match(source, /case "message_delete":[\s\S]*?sock\.sendMessage\(deleteChat, \{ delete: deleteKey \}\)/);
 });
 
 test("includes current group context and verified-admin scope in intent classification", async () => {
