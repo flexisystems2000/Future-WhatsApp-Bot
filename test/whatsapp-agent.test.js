@@ -107,11 +107,18 @@ test("includes current group context and verified-admin scope in intent classifi
 });
 
 
-test("maps ordinary group lock requests and admin-only follow-ups to admin-only messaging", async () => {
-  for (const prompt of ["lock the group", "admin-only", "lock the group to admin only", "lock the group to only admin can message", "close the group"]) {
-    const result = await classifyWhatsAppIntent(prompt, async () => {
-      throw new Error("The deterministic group-lock route should not call the AI classifier for: " + prompt);
+test("routes natural group-setting language through xKiro tool selection instead of hardcoded phrase matching", async () => {
+  for (const prompt of ["lock the group", "admin-only", "make this an announcement-only group", "nobody except admins should be able to post"]) {
+    let aiCalled = false;
+    const result = await classifyWhatsAppIntent(prompt, async (messages, options) => {
+      aiCalled = true;
+      assert.equal(options.model, "cohere/command-a-reasoning");
+      assert.equal(options.tool_choice, "auto");
+      assert.equal(options.tools?.[0]?.function?.name, "resolve_whatsapp_intent");
+      assert.match(messages[0].content, /Do not require exact wording/);
+      return { tool_calls: [{ function: { name: "resolve_whatsapp_intent", arguments: JSON.stringify({ action: "group_announcement_on", args: {} }) } }] };
     }, { groupJid: "120363000000000000@g.us", authorizationScope: "owner_group" });
+    assert.equal(aiCalled, true, prompt);
     assert.equal(result.action, "group_announcement_on", prompt);
     assert.equal(result.args.groupJid, "120363000000000000@g.us");
   }
