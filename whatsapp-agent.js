@@ -1009,27 +1009,7 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
       console.warn("[HYDRA] Could not persist short-lived group intent context:", error?.message || error);
     }
   };
-  const pending = pendingConfirmations.get(key);
-  const normalizedPrompt = cleanString(prompt, 4000).toLowerCase();
-  if (pending && Date.now() - pending.createdAt < 5 * 60 * 1000 && /^(?:confirm|yes,? confirm|go ahead|proceed)$/i.test(normalizedPrompt)) {
-    pendingConfirmations.delete(key);
-    try {
-      if ((authorizationScope === "group_admin" || authorizationScope === "owner_group") && (!isGroupAdminActionAllowed(pending.action) || !groupContextJid || !groupContextJid.endsWith("@g.us"))) throw new Error("This pending action is not permitted from the current group context.");
-      const confirmedArgs = { ...pending.args };
-      if (authorizationScope === "group_admin" || authorizationScope === "owner_group") confirmedArgs.groupJid = groupContextJid;
-      const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: pending.action, args: confirmedArgs, callAI });
-      if (GROUP_SETTING_INVERSES[pending.action]) await persistIntentMemory({ lastSuccessfulAction: pending.action, lastClarification: null });
-      await sendHydraReply({ sock, jid, msg, callAI, outcome: "success", operation: pending.action, details: { verified_result: result, confirmation: "The user confirmed the pending action and the executor returned successfully." } });
-    } catch (error) {
-      await sendHydraReply({ sock, jid, msg, callAI, outcome: "failure", operation: pending.action, details: { error: error?.message || "The WhatsApp operation failed.", confirmation: "The confirmed operation did not complete successfully." } });
-    }
-    return true;
-  }
-  if (pending && /^(?:cancel|no|stop)$/i.test(normalizedPrompt)) {
-    pendingConfirmations.delete(key);
-    await sendHydraReply({ sock, jid, msg, callAI, outcome: "cancelled", operation: pending.action, details: "The user cancelled the pending WhatsApp operation before execution." });
-    return true;
-  }
+  // No pending confirmation state: requested actions execute immediately after authorization checks.
 
   const quotedKeyForContext = getQuotedKey(msg, jid, sock);
   const quotedContent = msg?.message?.extendedTextMessage?.contextInfo?.quotedMessage || {};
@@ -1114,19 +1094,6 @@ export async function handleHydraWhatsAppRequest({ sock, pool, msg, jid, ownerUs
   if (["group_status_delete","group_event_cancel"].includes(parsed.action) && parsed.args.__quotedKey) {
     parsed.args.groupJid ||= parsed.args.__quotedKey.remoteJid;
     if (parsed.action === "group_status_delete") parsed.args.messageId ||= parsed.args.__quotedKey.id;
-  }
-  // Adding a participant is intentionally immediate; retain confirmations for removals, demotions and other high-risk actions.
-  if (HIGH_RISK.has(action.id) && action.id !== "group_add_members") {
-    pendingConfirmations.set(key, { action: action.id, args: parsed.args, createdAt: Date.now() });
-    const confirmationHint = authorizationScope === "group_admin"
-      ? "Tag HYDRA again and reply confirm to proceed, or cancel to stop."
-      : "Reply with > confirm to proceed, or > cancel to stop.";
-    await sendHydraReply({
-      sock, jid, msg, callAI, outcome: "confirmation_required", operation: action.id,
-      details: { action_description: action.description, expires_in: "5 minutes" },
-      requiredInstructions: confirmationHint + " The confirmation expires in 5 minutes. Preserve the exact reply words confirm and cancel."
-    });
-    return true;
   }
   try {
     const imageActions = new Set(["group_picture","channel_picture","profile_picture","sticker_create","image_send","status_image","group_status_publish"]);
