@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { listWhatsAppCapabilities, classifyWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin } from "../whatsapp-agent.js";
+import { listWhatsAppCapabilities, classifyWhatsAppIntent, isGroupAdminActionAllowed, isBotGroupAdmin, generateWhatsAppAgentReply } from "../whatsapp-agent.js";
 
 test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
   const capabilities = listWhatsAppCapabilities();
@@ -138,4 +138,46 @@ test("matches the connected bot account through either phone JID or LID particip
   assert.equal(isBotGroupAdmin(sock, { participants: [
     { id: "2348099999999@s.whatsapp.net", admin: "admin" }
   ] }), false);
+});
+
+test("generates every WhatsApp agent reply through DEVORA's AI response model", async () => {
+  let capturedMessages;
+  let capturedOptions;
+  const reply = await generateWhatsAppAgentReply({
+    outcome: "success",
+    operation: "group_announcement_on",
+    details: { verified_result: "The group is now admin-announcement-only." },
+    callAI: async (messages, options) => {
+      capturedMessages = messages;
+      capturedOptions = options;
+      return "The group is now set so only admins can send messages.";
+    }
+  });
+  assert.equal(reply, "The group is now set so only admins can send messages.");
+  assert.equal(capturedOptions.model, "cohere/command-a-reasoning");
+  assert.match(capturedMessages[0].content, /You are DEVORA/);
+  assert.match(capturedMessages[0].content, /Never invent a result/);
+  assert.match(capturedMessages[1].content, /admin-announcement-only/);
+});
+
+test("does not invent a hardcoded reply when DEVORA response generation fails", async () => {
+  await assert.rejects(
+    generateWhatsAppAgentReply({
+      outcome: "failure",
+      operation: "group_announcement_on",
+      details: { error: "permission denied" },
+      callAI: async () => ""
+    }),
+    /did not generate a user-facing response/
+  );
+});
+
+test("uses DEVORA identity and AI-generated response handling for confirmations, errors and moderation", async () => {
+  const source = await readFile(new URL("../whatsapp-agent.js", import.meta.url), "utf8");
+  assert.match(source, /You are DEVORA, the WhatsApp operations agent and intent classifier/);
+  assert.match(source, /outcome: "confirmation_required"/);
+  assert.match(source, /outcome: "failure"/);
+  assert.match(source, /outcome: "moderation_warning"/);
+  assert.match(source, /outcome: "moderation_removal"/);
+  assert.doesNotMatch(source, /Tag Alexa again/);
 });
