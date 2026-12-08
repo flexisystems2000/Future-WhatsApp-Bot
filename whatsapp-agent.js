@@ -286,9 +286,8 @@ export function resolveContextualGroupFollowUp(prompt, memory = {}) {
   if (!inverse) return null;
   const text = String(prompt || "").toLowerCase();
   const asksToReopenMessaging =
-    /\b(open|reopen|unlock|restore)\b/.test(text) ||
-    /\b(allow|let)\b[\s\S]{0,50}\b(everyone|members|all)\b[\s\S]{0,35}\b(send|message|chat|post)\b/.test(text) ||
-    /\b(open|unlock)\s+(it|the group|the chat)\s+back\b/.test(text);
+    (/\b(open|reopen|unlock|restore)\b/.test(text) && (/\b(group|chat|messag|post)\b/.test(text) || /\bback\b/.test(text))) ||
+    /\b(allow|let)\b[\s\S]{0,50}\b(everyone|members|all)\b[\s\S]{0,35}\b(send|message|chat|post)\b/.test(text);
   const asksToLockMessaging =
     /\b(lock|close|restrict)\b/.test(text) ||
     /\b(admins?[- ]only|only admins)\b/.test(text);
@@ -439,7 +438,6 @@ export async function classifyWhatsAppIntent(prompt, callAI, context = {}) {
   const parsed = selectedToolCall
     ? parseModelJson(selectedToolCall.function?.arguments)
     : parseModelJson(typeof response === "string" ? response : response?.content);
-  if (!parsed || typeof parsed.action !== "string") return { action: "CHAT", args: {} };
   const contextualFollowUp = groupScope
     ? resolveContextualGroupFollowUp(prompt, context.conversationMemory)
     : null;
@@ -448,6 +446,7 @@ export async function classifyWhatsAppIntent(prompt, callAI, context = {}) {
     if (groupJid) args.groupJid = groupJid;
     return { action: contextualFollowUp.action, args, contextualFollowUp: true };
   }
+  if (!parsed || typeof parsed.action !== "string") return { action: "CHAT", args: {} };
   if (parsed.action === "CHAT") return { action: "CHAT", args: {} };
   if (parsed.action === "CLARIFY") return { action: "CLARIFY", question: cleanString(parsed.question, 500), args: {} };
   if (!ACTION_BY_ID.has(parsed.action)) return { action: "CHAT", args: {} };
