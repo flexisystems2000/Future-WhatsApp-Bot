@@ -284,7 +284,7 @@ async function resolveParticipantTargets(sock, groupJid, args = {}, msg = {}, me
   // metadata lookup or LID resolution for a plain phone-number request.
   const directPhoneTargets = [...new Set(rawCandidates
     .filter(value => typeof value === "string" && !value.includes("@"))
-    .map(value => value.replace(/\\D/g, ""))
+    .map(value => value.replace(/\D/g, ""))
     .filter(value => value.length >= 7 && value.length <= 15)
     .map(value => value + "@s.whatsapp.net"))];
   const hasNonPhoneCandidate = rawCandidates.some(value =>
