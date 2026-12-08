@@ -310,35 +310,11 @@ export async function resolveParticipantPhoneNumbersWithAI(phoneNumbers, callAI)
     .filter(value => typeof value === "string").map(value => value.trim()).filter(Boolean))];
   if (!inputs.length) return { normalizedParticipants: [], clarification: "" };
   if (typeof callAI !== "function") throw new Error("AI phone-number normalization is unavailable.");
-  const tool = {
-    type: "function",
-    function: {
-      name: "resolve_participant_phone_numbers",
-      description: "Infer the country and normalize supplied participant phone numbers to E.164, or ask a natural clarification when genuinely ambiguous.",
-      parameters: {
-        type: "object",
-        properties: {
-          normalizedParticipants: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                input: { type: "string" },
-                e164: { type: "string" },
-                country: { type: "string" }
-              },
-              required: ["input", "e164", "country"],
-              additionalProperties: false
-            }
-          },
-          clarification: { type: "string", description: "A natural, specific question in your own words if any number cannot be confidently assigned to one country; otherwise an empty string." }
-        },
-        required: ["normalizedParticipants", "clarification"],
-        additionalProperties: false
-      }
-    }
-  };
-  const response = await callAI([
+
+  // Use ordinary model text output rather than forced function calling. Some
+  // OpenAI-compatible reasoning models reject tool_choice:"required" even
+  // when tools are advertised, which previously prevented country inference.
+  const messages = [
     {
       role: "system",
       content: [
@@ -348,19 +324,19 @@ export async function resolveParticipantPhoneNumbersWithAI(phoneNumbers, callAI)
         "Preserve subscriber digits. Convert national trunk-prefix formats to E.164 only when the numbering plan supports that conversion.",
         "For an explicit international number, identify the country represented by its calling code.",
         "If a number genuinely matches multiple plausible countries or lacks enough information, do not guess: return a concise clarification question written naturally by you.",
-        "Return the exact supplied input string in each mapping. Never invent or silently drop a number."
+        "Return the exact supplied input string in each mapping. Never invent or silently drop a number.",
+        "Return ONLY one valid JSON object with this shape: {\"normalizedParticipants\":[{\"input\":\"exact input\",\"e164\":\"+international number\",\"country\":\"country name\"}],\"clarification\":\"\"}.",
+        "If a number is genuinely ambiguous, use an empty normalizedParticipants array and put your own natural question in clarification. Do not wrap JSON in markdown."
       ].join("\n")
     },
     { role: "user", content: JSON.stringify({ phoneNumbers: inputs }) }
-  ], { tools: [tool], tool_choice: "required", maxTokens: 500 });
-  const selected = response && typeof response === "object"
-    ? (response.tool_calls || []).find(call => call?.function?.name === "resolve_participant_phone_numbers")
-    : null;
-  const parsed = selected
-    ? parseModelJson(selected.function?.arguments)
-    : parseModelJson(typeof response === "string" ? response : response?.content);
+  ];
+
+  const response = await callAI(messages, { maxTokens: 500, temperature: 0 });
+  const raw = typeof response === "string" ? response : response?.content;
+  const parsed = parseModelJson(raw);
   if (!parsed || !Array.isArray(parsed.normalizedParticipants)) {
-    throw new Error("The AI did not return a valid phone-number resolution.");
+    throw new Error("The AI did not return a valid JSON phone-number resolution.");
   }
   const inputDigits = new Set(inputs.map(value => value.replace(/\D/g, "")));
   const normalizedParticipants = [];
