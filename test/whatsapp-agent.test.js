@@ -154,7 +154,7 @@ test("generates every WhatsApp agent reply through HYDRA's AI response model", a
     }
   });
   assert.equal(reply, "The group is now set so only admins can send messages.");
-  assert.equal(capturedOptions.model, undefined);
+  assert.equal(capturedOptions, undefined);
   assert.match(capturedMessages[0].content, /You are HYDRA/);
   assert.match(capturedMessages[0].content, /Never invent a result/);
   assert.match(capturedMessages[1].content, /admin-announcement-only/);
