@@ -402,6 +402,39 @@ export async function handleIntegrationsCommand({ pool, sock, msg, text, jid, ow
 }
 
 export async function handlePlatformCallback({ pool, req, res, sock }) {
+  // Google/Dropbox can keep the original Render redirect URI registered while
+  // the browser is forwarded to the current branded domain. Keep the original
+  // redirect_uri for the token exchange: OAuth providers require an exact match.
+  const forwardBase = String(process.env.OAUTH_CALLBACK_FORWARD_BASE_URL || "").trim();
+  if (forwardBase) {
+    let target;
+    try {
+      target = new URL(forwardBase);
+      if (target.protocol !== "https:" || target.username || target.password ||
+          (target.pathname !== "/" && target.pathname !== "") || target.search || target.hash) {
+        throw new Error("OAUTH_CALLBACK_FORWARD_BASE_URL must be an HTTPS origin without a path, query or fragment.");
+      }
+    } catch (error) {
+      console.error("[Integrations] Invalid OAuth callback forwarding URL:", error?.message || error);
+      return res.status(500).send("OAuth callback forwarding is not configured correctly.");
+    }
+    const incomingHost = String(req.get("host") || "").toLowerCase();
+    if (target.host.toLowerCase() !== incomingHost) {
+      const incomingPath = String(req.originalUrl || req.url || "/integrations/callback");
+      let destination;
+      try {
+        destination = new URL(incomingPath, target.origin);
+      } catch {
+        return res.status(400).send("Invalid OAuth callback URL.");
+      }
+      if (destination.pathname !== "/integrations/callback") {
+        return res.status(400).send("Invalid OAuth callback path.");
+      }
+      res.set("Cache-Control", "no-store");
+      return res.redirect(302, destination.toString());
+    }
+  }
+
   const state = String(req.query.state || "");
   const code = String(req.query.code || "");
   if (!/^[a-f0-9]{64}$/.test(state) || !code) return res.status(400).send("Invalid integration authorisation response.");
