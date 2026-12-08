@@ -877,7 +877,11 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   if (!intentMemory || !intentMemory.expiresAt || Number(intentMemory.expiresAt) < Date.now()) intentMemory = {};
   const persistIntentMemory = async patch => {
     intentMemory = { ...intentMemory, ...patch, updatedAt: Date.now(), expiresAt: Date.now() + 20 * 60 * 1000 };
-    await saveSetting(pool, intentMemoryKey, intentMemory);
+    try {
+      await saveSetting(pool, intentMemoryKey, intentMemory);
+    } catch (error) {
+      console.warn("[DEVORA] Could not persist short-lived group intent context:", error?.message || error);
+    }
   };
   const pending = pendingConfirmations.get(key);
   const normalizedPrompt = cleanString(prompt, 4000).toLowerCase();
