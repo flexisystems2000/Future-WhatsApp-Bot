@@ -216,6 +216,20 @@ function isBotMentioned(sock, msg, text = "") {
   return mentionMatchesBot || mentionsAlexa;
 }
 
+// Verify the sender role against live WhatsApp group metadata; a mention alone is not authorization.
+async function isVerifiedGroupAdmin(sock, msg, groupJid) {
+  if (!groupJid?.endsWith("@g.us")) return false;
+  const senderIds = [msg?.key?.participant, msg?.participant, msg?.key?.participantAlt, msg?.key?.remoteJidAlt]
+    .filter(Boolean).map(normalizeWhatsAppId).filter(Boolean);
+  if (!senderIds.length) return false;
+  const metadata = await sock.groupMetadata(groupJid);
+  const sender = (metadata.participants || []).find(participant =>
+    [participant.id, participant.jid, participant.lid].filter(Boolean)
+      .some(value => senderIds.includes(normalizeWhatsAppId(value)))
+  );
+  return Boolean(sender && ["admin", "superadmin"].includes(sender.admin));
+}
+
 // xKiro handles normal conversations; Groq handles advanced reasoning and vision.
 const xkiroApiKey = (process.env.XKIRO_API_KEY || "").trim();
 const XKIRO_CHAT_MODEL = process.env.XKIRO_CHAT_MODEL || "qwen/qwen3.8-omni-flash:free";
@@ -1016,10 +1030,43 @@ async function startBot() {
       // to DEVORA; send conversational and informational requests to the normal AI.
       // Any message authored by the connected account may use the owner > interface.
       // Reply in the same direct chat; do not require Message Yourself/self-chat.
-      if (isFromMe && !isGroup && text && text.trim().startsWith(">")) {
+      if (isFromMe && text && text.trim().startsWith(">")) {
         const ownerPrompt = text.trim().slice(1).trim();
         if (!ownerPrompt) {
           await sock.sendMessage(jid,{text:"I'm ready. Send > followed by any question or instruction. I'll chat normally and route software-development work to DEVORA."},{quoted:msg});
+          continue;
+        }
+
+        // In groups, the owner's > interface is restricted to operations on this group.
+        // General chat, memory, integrations and developer work stay in private chat.
+        if (isGroup) {
+          try {
+            const handled = await handleWhatsAppAgentRequest({
+              sock, pool, msg, jid,
+              ownerUserId: getPromptUserId(msg,jid),
+              actorId: getConnectedBotNumbers(sock)[0] || "owner",
+              authorizationScope: "owner_group",
+              groupContextJid: jid,
+              prompt: ownerPrompt,
+              recentMessagesById,
+              downloadMedia: async () => {
+                const imageMessage = messageContent?.imageMessage;
+                if (!imageMessage) return null;
+                const stream = await downloadContentFromMessage(imageMessage, "image");
+                let buffer = Buffer.alloc(0);
+                for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+                return buffer;
+              },
+              callAI: async messages => {
+                const completion = await createAICompletion(messages, { maxTokens: 450, temperature: 0 });
+                return completion.choices?.[0]?.message?.content || "";
+              }
+            });
+            if (!handled) await sock.sendMessage(jid,{text:"I can handle WhatsApp group actions here. Use a private chat with > for general questions, memory, integrations or developer tasks."},{quoted:msg});
+          } catch (error) {
+            console.error("[Owner Group Router] Request failed:",error?.message || error);
+            await sock.sendMessage(jid,{text:"I couldn't process that group action. Please try again."},{quoted:msg}).catch(() => {});
+          }
           continue;
         }
 
@@ -1206,6 +1253,42 @@ async function startBot() {
 
       // 3. TAG-TO-ENGAGE LOGIC WITH ROBUST MATCHING & INACTIVITY AUTO-SLEEP
       const isTagged = isBotMentioned(sock, msg, text);
+
+      // Verified group admins can tag Alexa's phone number to request group-scoped actions.
+      if (isGroup && isTagged && !isFromMe) {
+        try {
+          if (await isVerifiedGroupAdmin(sock, msg, jid)) {
+            const adminPrompt = String(text || "").replace(/@\d{7,15}/g, " ").replace(/@alexa\b/ig, " ").replace(/\s+/g, " ").trim();
+            const handled = await handleWhatsAppAgentRequest({
+              sock, pool, msg, jid,
+              ownerUserId: getPromptUserId(msg,jid),
+              actorId: msg.key?.participant || msg.participant || "group-admin",
+              authorizationScope: "group_admin",
+              groupContextJid: jid,
+              prompt: adminPrompt,
+              recentMessagesById,
+              downloadMedia: async () => {
+                const imageMessage = messageContent?.imageMessage;
+                if (!imageMessage) return null;
+                const stream = await downloadContentFromMessage(imageMessage, "image");
+                let buffer = Buffer.alloc(0);
+                for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+                return buffer;
+              },
+              callAI: async messages => {
+                const completion = await createAICompletion(messages, { maxTokens: 450, temperature: 0 });
+                return completion.choices?.[0]?.message?.content || "";
+              }
+            });
+            if (handled) continue;
+          }
+        } catch (error) {
+          console.error("[WhatsApp Group Admin Router] Request failed:", error?.message || error);
+          await sock.sendMessage(jid,{text:"I couldn't process that group-admin request."},{quoted:msg}).catch(() => {});
+          continue;
+        }
+      }
+
       const now = Date.now();
 
       // Expire inactive group sessions after 10 minutes and clear history

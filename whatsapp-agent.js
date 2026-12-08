@@ -190,6 +190,12 @@ const ACTION_ARGUMENTS = {
 const ACTION_BY_ID = new Map(ACTIONS.map(action => [action.id, action]));
 const pendingConfirmations = new Map();
 const HIGH_RISK = new Set(ACTIONS.filter(action => ["high","critical"].includes(action.risk)).map(action => action.id));
+const GROUP_ADMIN_ACTIONS = new Set([
+  ...ACTIONS.filter(action => action.category === "group" && !["group_create","group_join_invite","group_invite_info"].includes(action.id)).map(action => action.id),
+  "group_status_publish","group_status_delete",
+  "moderation_v1_on","moderation_v1_off","moderation_v2_on","moderation_v2_off","moderation_status"
+]);
+export function isGroupAdminActionAllowed(actionId) { return GROUP_ADMIN_ACTIONS.has(actionId); }
 
 function cleanString(value, max = 2000) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -288,8 +294,10 @@ export function listWhatsAppCapabilities() {
   return ACTIONS.map(({ id, description, category, native, risk }) => ({ id, description, category, native, risk }));
 }
 
-export async function classifyWhatsAppIntent(prompt, callAI) {
+export async function classifyWhatsAppIntent(prompt, callAI, context = {}) {
   const catalogue = ACTIONS.map(action => action.id + ": " + action.description + "; args: " + (ACTION_ARGUMENTS[action.id] || "no arguments")).join("\n");
+  const groupJid = cleanString(context.groupJid, 180);
+  const groupScope = context.authorizationScope === "group_admin" || context.authorizationScope === "owner_group";
   const system = [
     "You are Alexa AI's WhatsApp operations intent classifier.",
     "Choose only one exact action id from the registry below, or choose CHAT if the owner is not asking Alexa to perform a WhatsApp operation.",
@@ -301,7 +309,11 @@ export async function classifyWhatsAppIntent(prompt, callAI) {
     "For Channel Question, use channel_question as a native free-form Channel Question, not a poll; for Channel Quiz, use channel_quiz with the correctAnswer.",
     "A Group Event is group_event and must use a native event message, not a text announcement.",
     "Use groupJid/channelJid only when explicitly supplied in the request or available context. Never guess a target group or Channel.",
-    "Only the owner may invoke this agent. Destructive, membership, privacy, and account actions require confirmation by the executor.",
+    groupScope && groupJid ? "The current message is in WhatsApp group " + groupJid + ". For requests referring to this group, use this exact groupJid; do not ask the user to copy it or select another group." : "",
+    context.authorizationScope === "group_admin" ? "The sender is a verified administrator of the current group and has tagged Alexa. Choose ONLY group-scoped actions (group settings, participants, group poll/event, Group Status moderation/publishing/deletion). Never choose Channel, profile, contact, private messaging, or account-wide actions." : "",
+    context.authorizationScope === "owner_group" ? "The connected account owner is issuing this request inside the current group. Only execute group-scoped actions in this group; private assistant, developer, memory, Channel, profile, and account-wide requests must be handled in a private chat." : "",
+    "In a group chat, interpret the exact request open the group or open this group as allowing all members to send messages (group_announcement_off). Interpret open group info as allowing all members to edit group information (group_info_open).",
+    "Only the owner may invoke unrestricted assistant and account actions. Verified group administrators may invoke only group-scoped actions explicitly allowed by the executor. Destructive, membership, privacy, and account actions require confirmation by the executor.",
     "Registry:\n" + catalogue
   ].join("\n");
   const raw = await callAI([{ role: "system", content: system }, { role: "user", content: String(prompt || "").slice(0, 4000) }]);
@@ -725,14 +737,17 @@ async function runAction({ sock, pool, msg, jid, ownerUserId, action, args, call
   }
 }
 
-export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUserId, prompt, callAI, recentMessagesById, downloadMedia }) {
-  const key = String(ownerUserId || "owner") + ":" + String(jid);
+export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUserId, actorId, authorizationScope = "owner", groupContextJid = "", prompt, callAI, recentMessagesById, downloadMedia }) {
+  const key = String(actorId || ownerUserId || "owner") + ":" + String(jid);
   const pending = pendingConfirmations.get(key);
   const normalizedPrompt = cleanString(prompt, 4000).toLowerCase();
   if (pending && Date.now() - pending.createdAt < 5 * 60 * 1000 && /^(?:confirm|yes,? confirm|go ahead|proceed)$/i.test(normalizedPrompt)) {
     pendingConfirmations.delete(key);
     try {
-      const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: pending.action, args: pending.args, callAI });
+      if ((authorizationScope === "group_admin" || authorizationScope === "owner_group") && (!isGroupAdminActionAllowed(pending.action) || !groupContextJid || !groupContextJid.endsWith("@g.us"))) throw new Error("This pending action is not permitted from the current group context.");
+      const confirmedArgs = { ...pending.args };
+      if (authorizationScope === "group_admin" || authorizationScope === "owner_group") confirmedArgs.groupJid = groupContextJid;
+      const result = await runAction({ sock, pool, msg, jid, ownerUserId, action: pending.action, args: confirmedArgs, callAI });
       await sock.sendMessage(jid, { text: "✅ " + result }, { quoted: msg });
     } catch (error) {
       await sock.sendMessage(jid, { text: "❌ " + (error?.message || "The WhatsApp operation failed.") }, { quoted: msg });
@@ -756,7 +771,11 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
     quotedTypes.length ? "Quoted message content types: " + quotedTypes.join(", ") : "",
     hasImageAttachment ? "The current WhatsApp message includes an image attachment." : ""
   ].filter(Boolean);
-  const parsed = await classifyWhatsAppIntent(contextParts.join("\n"), callAI);
+  if (groupContextJid && (authorizationScope === "group_admin" || authorizationScope === "owner_group")) {
+    contextParts.push("Current WhatsApp group JID: " + groupContextJid);
+    contextParts.push("Authorization scope: " + authorizationScope);
+  }
+  const parsed = await classifyWhatsAppIntent(contextParts.join("\n"), callAI, { groupJid: groupContextJid, authorizationScope });
   if (parsed.action === "CHAT") return false;
   if (parsed.action === "CLARIFY") {
     await sock.sendMessage(jid, { text: parsed.question || "Please clarify the WhatsApp action and its target." }, { quoted: msg });
@@ -764,6 +783,18 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   }
   const action = ACTION_BY_ID.get(parsed.action);
   if (!action) return false;
+  if (authorizationScope === "group_admin" || authorizationScope === "owner_group") {
+    if (!groupContextJid || !groupContextJid.endsWith("@g.us")) {
+      await sock.sendMessage(jid, { text: "Group actions require a valid current group context." }, { quoted: msg });
+      return true;
+    }
+    if (!isGroupAdminActionAllowed(action.id)) {
+      await sock.sendMessage(jid, { text: "I can perform only group-scoped actions from this group. Use a private chat with > for Channels, profile, contacts, or other account-wide actions." }, { quoted: msg });
+      return true;
+    }
+    parsed.args.groupJid = groupContextJid;
+    if (action.id === "group_status_publish") parsed.args.groupJids = [groupContextJid];
+  }
   parsed.args.__quotedKey = getQuotedKey(msg, jid, sock);
   const cachedQuotedMessage = parsed.args.__quotedKey ? (recentMessagesById?.get(parsed.args.__quotedKey.id) || null) : null;
   parsed.args.__quotedMessage = cachedQuotedMessage || (parsed.args.__quotedKey && Object.keys(quotedContent).length
@@ -778,7 +809,8 @@ export async function handleWhatsAppAgentRequest({ sock, pool, msg, jid, ownerUs
   }
   if (HIGH_RISK.has(action.id)) {
     pendingConfirmations.set(key, { action: action.id, args: parsed.args, createdAt: Date.now() });
-    await sock.sendMessage(jid, { text: "⚠️ Please confirm this WhatsApp action:\n" + action.description + "\n\nReply with > confirm to proceed, or > cancel to stop. This confirmation expires in 5 minutes." }, { quoted: msg });
+    const confirmationHint = authorizationScope === "group_admin" ? "Tag Alexa again and reply confirm to proceed, or cancel to stop." : "Reply with > confirm to proceed, or > cancel to stop.";
+    await sock.sendMessage(jid, { text: "⚠️ Please confirm this WhatsApp action:\n" + action.description + "\n\n" + confirmationHint + " This confirmation expires in 5 minutes." }, { quoted: msg });
     return true;
   }
   try {

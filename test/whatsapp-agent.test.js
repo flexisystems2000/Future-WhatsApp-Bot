@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { listWhatsAppCapabilities, classifyWhatsAppIntent } from "../whatsapp-agent.js";
+import { listWhatsAppCapabilities, classifyWhatsAppIntent, isGroupAdminActionAllowed } from "../whatsapp-agent.js";
 
 test("registers exactly 91 distinct WhatsApp agent capabilities", () => {
   const capabilities = listWhatsAppCapabilities();
@@ -82,4 +82,26 @@ test("classifies a native Channel Poll independently from a Channel Quiz", async
   );
   assert.equal(result.action, "channel_poll");
   assert.deepEqual(result.args.options, ["Physics", "Chemistry"]);
+});
+
+test("limits tagged group administrators to group-scoped WhatsApp actions", () => {
+  assert.equal(isGroupAdminActionAllowed("group_announcement_off"), true);
+  assert.equal(isGroupAdminActionAllowed("group_poll"), true);
+  assert.equal(isGroupAdminActionAllowed("group_event"), true);
+  assert.equal(isGroupAdminActionAllowed("moderation_v2_on"), true);
+  assert.equal(isGroupAdminActionAllowed("group_create"), false);
+  assert.equal(isGroupAdminActionAllowed("channel_quiz"), false);
+  assert.equal(isGroupAdminActionAllowed("profile_name"), false);
+  assert.equal(isGroupAdminActionAllowed("contact_block"), false);
+});
+
+test("includes current group context and verified-admin scope in intent classification", async () => {
+  let sent;
+  const result = await classifyWhatsAppIntent("Please open the group", async messages => {
+    sent = messages;
+    return JSON.stringify({ action: "group_announcement_off", args: {} });
+  }, { groupJid: "120363000000000000@g.us", authorizationScope: "group_admin" });
+  assert.equal(result.action, "group_announcement_off");
+  assert.match(sent[0].content, /verified administrator of the current group/);
+  assert.match(sent[0].content, /120363000000000000@g.us/);
 });
