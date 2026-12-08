@@ -995,7 +995,17 @@ async function startBot() {
       // never on ordinary group chat text or a simulated status announcement.
       if (isGroup && (messageContent.groupStatusMessage || messageContent.groupStatusMessageV2)) {
         try {
-          await handleIncomingGroupStatusModeration({ sock, pool, msg, messageContent });
+          await handleIncomingGroupStatusModeration({
+            sock, pool, msg, messageContent,
+            callAI: async (messages, options = {}) => {
+              const completion = await createAICompletion(messages, {
+                maxTokens: 450,
+                temperature: 0.2,
+                model: options.model === "cohere/command-a-reasoning" ? XKIRO_INTENT_MODEL : options.model
+              });
+              return completion.choices?.[0]?.message?.content || "";
+            }
+          });
         } catch (error) {
           console.error("[WhatsApp Moderation] Group Status enforcement failed:", error?.message || error);
         }
