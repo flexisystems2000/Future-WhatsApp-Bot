@@ -174,7 +174,7 @@ export async function handleJasperRequest({pool,sock,msg,text,jid,ownerUserId,do
         const media = await downloadMedia();
         if (!media?.buffer?.length) throw new Error("I couldn't download the attached WhatsApp file.");
         if (media.buffer.length > 10 * 1024 * 1024) throw new Error("JASPER supports WhatsApp file uploads up to 10 MB.");
-        const safeName = String(media.fileName || "whatsapp-file").split(/[\\\\/]/).pop().replace(/[^a-zA-Z0-9._-]/g,"_").slice(0,120) || "whatsapp-file";
+        const safeName = String(media.fileName || "whatsapp-file").split(/[\\/]/).pop().replace(/[^a-zA-Z0-9._-]/g,"_").slice(0,120) || "whatsapp-file";
         args.body = args.body && typeof args.body === "object" ? args.body : {};
         args.body.contentBase64 = media.buffer.toString("base64");
         if (args.action === "drive_upload_text") {

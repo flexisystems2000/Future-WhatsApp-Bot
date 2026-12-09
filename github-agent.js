@@ -1387,7 +1387,7 @@ export async function handleGitHubAgentRequest({pool,sock,msg,text,jid,ownerUser
     );
     const tasks = found.rows.map(row => ({key:row.setting_key,...row.setting_value}));
     const active = tasks.filter(item => ["queued","running","paused"].includes(String(item.status)));
-    const requestWords = String(text || "").replace(/^>\\s*/,"").toLowerCase().split(/\\W+/).filter(word => word.length > 2 && !["please","could","would","should","task","mission","work","this","that","current","latest","devora","alexa","pause","resume","cancel","stop","continue","show","tell","what","status","history","activity","operations","audit"].includes(word));
+    const requestWords = String(text || "").replace(/^>\s*/,"").toLowerCase().split(/\W+/).filter(word => word.length > 2 && !["please","could","would","should","task","mission","work","this","that","current","latest","devora","alexa","pause","resume","cancel","stop","continue","show","tell","what","status","history","activity","operations","audit"].includes(word));
     const preferred = missionIntent === "resume" ? tasks.filter(item => item.status === "paused")
       : missionIntent === "pause" || missionIntent === "cancel" ? active.filter(item => item.status !== "paused")
       : missionIntent === "audit" ? tasks : active;

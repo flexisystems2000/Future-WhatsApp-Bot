@@ -547,7 +547,7 @@ export async function executePlatformAction(pool, ownerUserId, args) {
   let contentType = "application/json";
   let extraHeaders = {};
   if (action.mode === "google_gmail_send" || action.mode === "google_gmail_draft") {
-    const clean = value => String(value || "").replace(/[\\r\\n]+/g," ").trim();
+    const clean = value => String(value || "").replace(/[\r\n]+/g," ").trim();
     if (!body.to || !body.subject || !body.body) throw new Error("Email recipient, subject and body are required.");
     const mime = "To: " + clean(body.to) + "\\r\\nSubject: " + clean(body.subject) + "\\r\\nMIME-Version: 1.0\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\nContent-Transfer-Encoding: 8bit\\r\\n\\r\\n" + String(body.body);
     const raw = Buffer.from(mime,"utf8").toString("base64url");

@@ -1014,7 +1014,7 @@ async function startBot() {
         const jasperUserId = getPromptUserId(msg,jid);
         if (await handlePendingJasperAction({pool,sock,msg,text,jid,ownerUserId:jasperUserId})) continue;
         if (await handleJasperRequest({pool,sock,msg,text,jid,ownerUserId:jasperUserId,downloadMedia:downloadJasperMedia,attachmentAvailable:Boolean(jasperMediaNode)})) continue;
-        if (/^\\.integrations(?:\\s|$)/i.test(text.trim())) {
+        if (/^\.integrations(?:\s|$)/i.test(text.trim())) {
           await handleIntegrationsCommand({pool,sock,msg,text,jid,ownerUserId:jasperUserId});
           continue;
         }
